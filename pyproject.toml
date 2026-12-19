@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nix-surveyor"
+dynamic = ["version"]
+description = "Survey a NixOS flake: option index, import map, reverse dependencies, change impact and convention lint"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+nix-surveyor = "nix_surveyor.cli:main"
+
+[project.urls]
+Repository = "https://github.com/kleinbem-dev/nix-surveyor"
+
+[tool.hatch.version]
+path = "src/nix_surveyor/__init__.py"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ISC"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]  # Nix fixtures read better on one line
+
+[tool.ruff.lint.isort]
+known-first-party = ["nix_surveyor"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
