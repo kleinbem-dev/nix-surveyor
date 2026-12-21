@@ -12,7 +12,7 @@ from collections import defaultdict
 
 from .config import Config
 from .parse import ImportEntry, extract_imports_in_file
-from .render import header
+from .render import header, write_doc
 
 # Render order of the kind buckets per host; stable for grep.
 KIND_ORDER = ["module", "preset", "hardware", "user", "other", "local"]
@@ -44,7 +44,7 @@ def collect_host_imports(cfg: Config) -> dict[str, list[ImportEntry]]:
 
 def render(cfg: Config) -> str | None:
     host_imports = collect_host_imports(cfg)
-    if not host_imports:
+    if not any(host_imports.values()):
         return None
 
     reverse: dict[str, set[str]] = defaultdict(set)
@@ -104,7 +104,7 @@ def run(cfg: Config) -> int:
     if text is None:
         print("No host imports found — refusing to overwrite IMPORTS.md", file=sys.stderr)
         return 1
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
+    if not write_doc(cfg, out, text):
+        return 1
     print(f"✅ Wrote {cfg.relpath(out)}")
     return 0

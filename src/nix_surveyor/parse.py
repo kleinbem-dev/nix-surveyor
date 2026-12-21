@@ -14,8 +14,14 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Not part of a longer identifier or attribute path (`foo.options.x`).
+_START = r"(?<![\w.'-])"
+
+# Nix identifiers may end in `''` (`foo''`), which must not open a string.
+_IDENT_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_'-]*")
+
 # Any `options.<path> = …` declaration, block or `mkOption` (used by the lint)
-ANY_OPT_DECL_RE = re.compile(r"^[ \t]*options\.([a-zA-Z_][a-zA-Z0-9_.-]*)\s*=(?!=)", re.MULTILINE)
+ANY_OPT_DECL_RE = re.compile(_START + r"options\.([a-zA-Z_][a-zA-Z0-9_.-]*)\s*=(?!=)")
 
 
 @dataclass(frozen=True)
@@ -29,8 +35,9 @@ class _NamespaceRes:
 def _ns_res(namespace: str) -> _NamespaceRes:
     ns = re.escape(namespace)
     return _NamespaceRes(
-        decl=re.compile(rf"^[ \t]*options\.({ns}(?:\.[a-zA-Z0-9_-]+)+)\s*=\s*\{{", re.MULTILINE),
-        dot=re.compile(rf"\b{ns}((?:\.[a-zA-Z0-9_-]+)+)\s*=(?!=)"),
+        decl=re.compile(rf"{_START}options\.({ns}(?:\.[a-zA-Z0-9_-]+)+)\s*=\s*\{{"),
+        # Not `options.<ns>.x = mkOption …`: a declaration, not a setting.
+        dot=re.compile(rf"(?<!options\.)\b{ns}((?:\.[a-zA-Z0-9_-]+)+)\s*=(?!=)"),
         block=re.compile(rf"\b{ns}\s*=\s*\{{"),
     )
 
@@ -77,6 +84,75 @@ def _top_level_enable_defaults_true(body: str) -> bool:
     return False
 
 
+def _string_end(src: str, i: int) -> int:
+    """`src[i]` opens a `"…"` or `''…''` string: the index just past its end.
+    `${…}` interpolations may hold strings of their own."""
+    n = len(src)
+    indented = src.startswith("''", i)
+    i += 2 if indented else 1
+    while i < n:
+        if indented and src.startswith("''", i):
+            if src.startswith(("'''", "''$"), i):
+                i += 3
+                continue
+            if src.startswith("''\\", i):
+                i += 4
+                continue
+            return i + 2
+        if not indented and src[i] == "\\":
+            i += 2
+            continue
+        if not indented and src[i] == '"':
+            return i + 1
+        if src.startswith("$$", i):  # `$${` is a literal `${`
+            i += 2
+            continue
+        if src.startswith("${", i):
+            i = _interpolation_end(src, i + 2)
+            continue
+        i += 1
+    return n
+
+
+def _interpolation_end(src: str, i: int) -> int:
+    """`i` is just past a `${`: the index just past its closing `}`."""
+    n = len(src)
+    depth = 0
+    while i < n:
+        c = src[i]
+        if m := _IDENT_RE.match(src, i):
+            i = m.end()
+            continue
+        if c == '"' or src.startswith("''", i):
+            i = _string_end(src, i)
+            continue
+        if c == "#" or src.startswith("/*", i):
+            i = _comment_end(src, i)
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            if depth == 0:
+                return i + 1
+            depth -= 1
+        i += 1
+    return n
+
+
+def _comment_end(src: str, i: int) -> int:
+    """`src[i]` opens a `#` or `/* */` comment: the index of the newline that
+    ends a line comment, or just past `*/`."""
+    if src[i] == "#":
+        end = src.find("\n", i)
+        return len(src) if end < 0 else end
+    end = src.find("*/", i + 2)
+    return len(src) if end < 0 else end + 2
+
+
+def _blank(text: str) -> str:
+    return re.sub(r"[^\n]", " ", text)
+
+
 def strip_comments_and_strings(src: str) -> str:
     """Replace line comments, block comments, and string literals with spaces.
     Preserves offsets and line numbers so positions stay meaningful.
@@ -85,62 +161,20 @@ def strip_comments_and_strings(src: str) -> str:
     i, n = 0, len(src)
     while i < n:
         c = src[i]
-        if c == "#":
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
+        if m := _IDENT_RE.match(src, i):
+            out.append(m.group())
+            i = m.end()
             continue
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
-            out.append("  ")
-            i += 2
-            while i < n - 1 and not (src[i] == "*" and src[i + 1] == "/"):
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append("  ")
-                i += 2
-            continue
-        if c == "'" and i + 1 < n and src[i + 1] == "'":
-            out.append("  ")
-            i += 2
-            while i < n - 1:
-                if src[i] == "'" and src[i + 1] == "'":
-                    if i + 2 < n:
-                        if src[i + 2] in ("$", "'"):
-                            out.append("   ")
-                            i += 3
-                            continue
-                        if src[i + 2] == "\\":
-                            # ''\ escapes the following character in Nix
-                            if i + 3 < n:
-                                out.append("   \n" if src[i + 3] == "\n" else "    ")
-                                i += 4
-                            else:
-                                out.append("   ")
-                                i += 3
-                            continue
-                    out.append("  ")
-                    i += 2
-                    break
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            continue
-        if c == '"':
-            out.append(" ")
+        if c == "#" or src.startswith("/*", i):
+            end = _comment_end(src, i)
+        elif c == '"' or src.startswith("''", i):
+            end = _string_end(src, i)
+        else:
+            out.append(c)
             i += 1
-            while i < n and src[i] != '"':
-                if src[i] == "\\" and i + 1 < n:
-                    out.append("  ")
-                    i += 2
-                    continue
-                out.append("\n" if src[i] == "\n" else " ")
-                i += 1
-            if i < n:
-                out.append(" ")
-                i += 1
             continue
-        out.append(c)
-        i += 1
+        out.append(_blank(src[i:end]))
+        i = end
     return "".join(out)
 
 
@@ -321,9 +355,9 @@ class ImportEntry:
     raw: str  # original text from the source file
 
 
-# Find an `imports = [ … ];` block. Anchor at start-of-line to avoid matching
-# nested `imports = …` inside an attrset value.
-IMPORTS_BLOCK_RE = re.compile(r"^[ \t]*imports\s*=\s*\[", re.MULTILINE)
+# An `imports = [ … ];` binding; the outermost one is the file's own.
+IMPORTS_BLOCK_RE = re.compile(_START + r"imports\s*=\s*\[")
+_IN_RE = re.compile(r"(?<![\w'-])in(?![\w'-])")
 
 
 def _classify_import(
@@ -342,10 +376,8 @@ def _classify_import(
         # Strip `${self}/` prefix
         inner = inner.removeprefix("${self}/")
         if inner.startswith(f"{users_dir}/"):
-            parts = inner.split("/")
-            if len(parts) >= 2:
-                return ImportEntry("user", f"user:{parts[1]}", t)
-            return ImportEntry("user", f"user:{inner}", t)
+            user = inner.removeprefix(f"{users_dir}/").split("/", 1)[0]
+            return ImportEntry("user", f"user:{user}", t)
         if inner.startswith("modules/"):
             return ImportEntry("module", inner, t)
         return ImportEntry("other", inner, t)
@@ -372,13 +404,21 @@ def extract_imports_in_file(
     input_kinds: Mapping[str, str] | None = None,
     users_dir: str = "users",
 ) -> list[ImportEntry]:
-    """Return entries from the first top-level `imports = [ … ]` block."""
+    """Return entries from the outermost `imports = [ … ]` block, not one in
+    a nested `containers.<name>.config` or home-manager user."""
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
     src = strip_comments_and_strings(raw)
-    m = IMPORTS_BLOCK_RE.search(src)
+    # Outermost first; on a tie, the one after the most top-level `in`s, so a
+    # let-bound helper module loses to the module the file returns.
+    ins = [m.start() for m in _IN_RE.finditer(src) if _depth(src[: m.start()]) == 0]
+    m = min(
+        IMPORTS_BLOCK_RE.finditer(src),
+        key=lambda m: (_depth(src[: m.start()]), -sum(p < m.start() for p in ins)),
+        default=None,
+    )
     if not m:
         return []
     # Bracket-match the `[`
@@ -407,44 +447,16 @@ def extract_imports_in_file(
     buf: list[str] = []
     j, n = 0, len(inner_raw)
     bracket_depth = brace_depth = paren_depth = 0
-    in_string = False
-    in_indented = False
     while j < n:
         c = inner_raw[j]
-        if in_string:
-            buf.append(c)
-            if c == "\\" and j + 1 < n:
-                buf.append(inner_raw[j + 1])
-                j += 2
-                continue
-            if c == '"':
-                in_string = False
-            j += 1
+        if c == '"' or inner_raw.startswith("''", j):
+            end = _string_end(inner_raw, j)
+            buf.append(inner_raw[j:end])
+            j = end
             continue
-        if in_indented:
-            buf.append(c)
-            if c == "'" and j + 1 < n and inner_raw[j + 1] == "'":
-                buf.append(inner_raw[j + 1])
-                in_indented = False
-                j += 2
-                continue
-            j += 1
-            continue
-        if c == '"':
-            in_string = True
-            buf.append(c)
-            j += 1
-            continue
-        if c == "'" and j + 1 < n and inner_raw[j + 1] == "'":
-            in_indented = True
-            buf.append(c)
-            buf.append(inner_raw[j + 1])
-            j += 2
-            continue
-        if c == "#":
-            # Skip to newline; comment is a separator
-            while j < n and inner_raw[j] != "\n":
-                j += 1
+        if c == "#" or inner_raw.startswith("/*", j):
+            # A comment separates tokens.
+            j = _comment_end(inner_raw, j)
             if buf and bracket_depth == brace_depth == paren_depth == 0:
                 tokens.append("".join(buf).strip())
                 buf = []
