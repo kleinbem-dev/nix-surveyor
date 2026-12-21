@@ -44,7 +44,7 @@ def module_to_hosts(cfg: Config) -> dict[Path, set[str]]:
                     continue
                 if candidate.is_dir():
                     candidate /= "default.nix"
-                elif candidate.suffix != ".nix":
+                elif e.kind == "local" and candidate.suffix != ".nix":
                     continue
                 if candidate.exists():
                     out[candidate].add(host_dir.name)

@@ -17,6 +17,9 @@ from pathlib import Path
 # Not part of a longer identifier or attribute path (`foo.options.x`).
 _START = r"(?<![\w.'-])"
 
+# Nix identifiers may end in `''` (`foo''`), which must not open a string.
+_IDENT_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_'-]*")
+
 # Any `options.<path> = …` declaration, block or `mkOption` (used by the lint)
 ANY_OPT_DECL_RE = re.compile(_START + r"options\.([a-zA-Z_][a-zA-Z0-9_.-]*)\s*=(?!=)")
 
@@ -117,6 +120,9 @@ def _interpolation_end(src: str, i: int) -> int:
     depth = 0
     while i < n:
         c = src[i]
+        if m := _IDENT_RE.match(src, i):
+            i = m.end()
+            continue
         if c == '"' or src.startswith("''", i):
             i = _string_end(src, i)
             continue
@@ -155,6 +161,10 @@ def strip_comments_and_strings(src: str) -> str:
     i, n = 0, len(src)
     while i < n:
         c = src[i]
+        if m := _IDENT_RE.match(src, i):
+            out.append(m.group())
+            i = m.end()
+            continue
         if c == "#" or src.startswith("/*", i):
             end = _comment_end(src, i)
         elif c == '"' or src.startswith("''", i):
@@ -347,6 +357,7 @@ class ImportEntry:
 
 # An `imports = [ … ];` binding; the outermost one is the file's own.
 IMPORTS_BLOCK_RE = re.compile(_START + r"imports\s*=\s*\[")
+_IN_RE = re.compile(r"(?<![\w'-])in(?![\w'-])")
 
 
 def _classify_import(
@@ -400,7 +411,14 @@ def extract_imports_in_file(
     except OSError:
         return []
     src = strip_comments_and_strings(raw)
-    m = min(IMPORTS_BLOCK_RE.finditer(src), key=lambda m: _depth(src[: m.start()]), default=None)
+    # Outermost first; on a tie, the one after the most top-level `in`s, so a
+    # let-bound helper module loses to the module the file returns.
+    ins = [m.start() for m in _IN_RE.finditer(src) if _depth(src[: m.start()]) == 0]
+    m = min(
+        IMPORTS_BLOCK_RE.finditer(src),
+        key=lambda m: (_depth(src[: m.start()]), -sum(p < m.start() for p in ins)),
+        default=None,
+    )
     if not m:
         return []
     # Bracket-match the `[`

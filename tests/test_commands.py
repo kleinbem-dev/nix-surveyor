@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from nix_surveyor import impact, imports_index, lint, options_index, revdeps
+from nix_surveyor import impact, imports_index, lint, options_index, render, revdeps
 from nix_surveyor.cli import main
 from nix_surveyor.config import ConfigError, find_config, load
 
@@ -334,3 +334,24 @@ def test_revdeps_owns_nested_inputs(ws: Path):
     roots, owned = revdeps.input_roots(cfg, tree, lock)
     assert owned == {"fleet-config", "hw", "vendor/presets"}
     assert roots["/nix/store/ddd-source"] == "hw"
+
+
+def test_write_doc_failure_with_unremovable_temp(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    (ws / "docs" / ".OPTIONS.md.tmp").mkdir(parents=True)
+    assert not render.write_doc(cfg, ws / "docs" / "OPTIONS.md", "x\n")
+    assert main(["-C", str(ws), "docs", "options", "imports"]) == 1
+    assert (ws / "docs" / "IMPORTS.md").is_file()
+
+
+def test_options_index_follows_extensionless_module_files(ws: Path):
+    write(
+        ws,
+        {
+            "hosts/gamma/default.nix": '{ imports = [ "${self}/modules/bridge" ]; }\n',
+            "modules/bridge": "{ imports = [ ./deep.nix ]; }\n",
+            "modules/deep.nix": "{ }\n",
+        },
+    )
+    loaded = options_index.module_to_hosts(load(ws / "nix-surveyor.toml"))
+    assert loaded[ws / "modules" / "deep.nix"] == {"gamma"}

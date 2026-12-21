@@ -514,3 +514,32 @@ def test_consumer_paths_ignore_mkoption_declarations(tmp_path: Path):
         "}\n"
     )
     assert consumer_paths_in_file(f) == {"my.other.enable"}
+
+
+def test_identifier_ending_in_quotes_is_no_string(tmp_path: Path):
+    f = tmp_path / "m.nix"
+    f.write_text(
+        "{ pkgs, lib, ... }:\n"
+        "let\n"
+        "  foo'' = pkgs.hello;\n"
+        "  bin = \"${foo''}/bin\";\n"
+        "in\n"
+        "{\n"
+        '  options.my.demo = { enable = lib.mkEnableOption "demo"; };\n'
+        "}\n"
+    )
+    assert [d.namespace for d in declarations_in_file(f)] == ["my.demo"]
+
+
+def test_extract_imports_prefers_returned_module_over_let_helper(tmp_path: Path):
+    f = tmp_path / "host.nix"
+    f.write_text(
+        "{ ... }:\n"
+        "let\n"
+        "  helper = { imports = [ ./inner.nix ]; };\n"
+        "in\n"
+        "{\n"
+        "  imports = [ ./real.nix ];\n"
+        "}\n"
+    )
+    assert [e.label for e in extract_imports_in_file(f)] == ["./real.nix"]

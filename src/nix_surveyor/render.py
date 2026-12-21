@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def write_doc(cfg: Config, out: Path, text: str) -> bool:
         tmp.replace(out)
     except OSError as e:
         print(f"❌ {cfg.relpath(out)}: {e}", file=sys.stderr)
-        tmp.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
         return False
     return True
