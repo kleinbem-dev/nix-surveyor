@@ -107,6 +107,7 @@
               pkgs.statix
               pkgs.deadnix
               pkgs.just
+              pkgs.gitMinimal # tests/test_impact.py
             ];
           };
         }

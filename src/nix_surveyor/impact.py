@@ -72,11 +72,10 @@ def changed_files(cfg: Config) -> tuple[list[Path], bool]:
         if names is None:
             if r == cfg.root:
                 print(f"⚠️  {r}: neither a jj nor a git repo", file=sys.stderr)
+                ok = False
             continue
-        for name in names:
-            p = (r / name).resolve()
-            if p.suffix == ".nix" and p.exists():
-                paths.append(p)
+        # Deleted files stay in: removing a module is a change too.
+        paths += [p for name in names if (p := (r / name).resolve()).suffix == ".nix"]
     return paths, ok
 
 
@@ -88,10 +87,8 @@ def classify(cfg: Config, path: Path) -> str:
         return "external"
     top, *rest = rel.parts
     if top == cfg.name and rest:
-        if rest[0] == cfg.hosts_dir:
-            return "host"
-        if rest[0] == cfg.users_dir:
-            return "user"
+        if owner := cfg.host_or_user(path):
+            return owner[0]
         if any(path.is_relative_to(d) for d in cfg.module_dirs):
             return "module"
         return "other"
@@ -132,8 +129,13 @@ def hosts_importing_preset(cfg: Config, path: Path) -> list[str]:
 
 def report_for_path(cfg: Config, path: Path) -> list[str]:
     kind = classify(cfg, path)
+    if not path.exists():
+        return [
+            f"📄 {cfg.relpath(path.resolve())}  ({kind}, deleted)",
+            "   ↳ deleted — check what imported it (REVDEPS.md, IMPORTS.md)",
+        ]
     lines = [f"📄 {cfg.relpath(path.resolve())}  ({kind})"]
-    parts = cfg.rel(path.resolve()).parts
+    owner = cfg.host_or_user(path.resolve())
 
     if kind in ("module", "preset"):
         decls = declarations_in_file(path, cfg.namespace)
@@ -156,11 +158,11 @@ def report_for_path(cfg: Config, path: Path) -> list[str]:
             if hosts:
                 lines.append(f"   ↳ imported as preset by hosts: {', '.join(hosts)}")
     elif kind == "host":
-        if len(parts) >= 3:
-            lines.append(f"   ↳ affects host: {parts[2]}")
+        if owner:
+            lines.append(f"   ↳ affects host: {owner[1]}")
     elif kind == "user":
-        if len(parts) >= 3:
-            user = parts[2]
+        if owner:
+            user = owner[1]
             hosts = _hosts_mentioning(cfg, f"{cfg.users_dir}/{user}/")
             if hosts:
                 lines.append(f"   ↳ user `{user}` imported by hosts: {', '.join(hosts)}")
@@ -174,6 +176,7 @@ def report_for_path(cfg: Config, path: Path) -> list[str]:
 
 
 def run(cfg: Config, files: list[str], changed: bool) -> int:
+    # False when the root, a sibling or a named file couldn't be read.
     scan_ok = True
     if changed:
         paths, scan_ok = changed_files(cfg)
@@ -188,6 +191,7 @@ def run(cfg: Config, files: list[str], changed: bool) -> int:
             p = Path(a).resolve()
             if not p.exists():
                 print(f"⚠️  {a}: file not found", file=sys.stderr)
+                scan_ok = False
                 continue
             paths.append(p)
     if not paths:

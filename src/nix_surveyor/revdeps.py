@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from .config import Config
-from .render import header
+from .render import header, write_doc
 
 # Flattens a module graph to the files it loaded; anonymous modules share
 # their file. A disabled module's imports aren't loaded through it, so the walk
@@ -64,24 +64,37 @@ class Nix:
         return json.loads(res.stdout)
 
 
+def _lock_node(lock: dict, ref: str | list[str]) -> str | None:
+    """The lock node an input refers to; a list is a `follows` path from the root."""
+    if isinstance(ref, str):
+        return ref
+    node: str | None = lock["root"]
+    for name in ref:
+        step = lock["nodes"].get(node, {}).get("inputs", {}).get(name)
+        node = None if step is None else _lock_node(lock, step)
+    return node
+
+
 def input_roots(cfg: Config, tree: dict, lock: dict) -> tuple[dict[str, str], set[str]]:
     """Store path → input label (the repo's name for itself), and the owned
-    labels. `tree` is `nix flake archive --dry-run --json`."""
+    labels, nested inputs included. `tree` is `nix flake archive --dry-run --json`."""
     nodes = lock["nodes"]
     owned = {cfg.name}
-    for name, ref in nodes[lock["root"]]["inputs"].items():
-        if isinstance(ref, str) and nodes[ref].get("original", {}).get("owner") in cfg.owners:
-            owned.add(name)
-
     roots = {tree["path"]: cfg.name}
     # Breadth-first, so a followed input keeps its top-level name.
-    queue = [("", tree["inputs"])]
+    queue: list[tuple[str, dict, str | None]] = [("", tree["inputs"], lock["root"])]
     while queue:
-        prefix, inputs = queue.pop(0)
+        prefix, inputs, node = queue.pop(0)
+        node_inputs = nodes.get(node, {}).get("inputs", {})
         for name, sub in sorted(inputs.items()):
             label = f"{prefix}{name}"
-            roots.setdefault(sub["path"], label)
-            queue.append((f"{label}/", sub.get("inputs", {})))
+            ref = node_inputs.get(name)
+            child = None if ref is None else _lock_node(lock, ref)
+            if roots.setdefault(sub["path"], label) == label and (
+                nodes.get(child, {}).get("original", {}).get("owner") in cfg.owners
+            ):
+                owned.add(label)
+            queue.append((f"{label}/", sub.get("inputs", {}), child))
     return roots, owned
 
 
@@ -167,8 +180,8 @@ def run(cfg: Config) -> int:
         return 1
 
     out = cfg.output("REVDEPS.md")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render(cfg, hosts, files, disabled, owned), encoding="utf-8")
+    if not write_doc(cfg, out, render(cfg, hosts, files, disabled, owned)):
+        return 1
     print(f"✅ Wrote {cfg.relpath(out)} ({len(hosts)} hosts, {len(files)} files)")
     return 0
 

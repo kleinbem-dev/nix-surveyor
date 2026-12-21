@@ -4,6 +4,7 @@ pure helpers only."""
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -213,3 +214,123 @@ def test_revdeps_helpers(ws: Path):
     assert "- `modules/base.nix` ← all hosts" in text
     assert "## Unused in fleet-config" in text
     assert "- `modules/web.nix`" in text
+
+
+def test_nested_hosts_and_users_dirs(tmp_path: Path):
+    root = tmp_path / "flake"
+    write(
+        root,
+        {
+            "nix-surveyor.toml": (
+                'hosts_dir = "systems/x86_64-linux"\nusers_dir = "people/users"\n'
+                'module_dirs = ["modules"]\n'
+            ),
+            "systems/x86_64-linux/alpha/default.nix": "{ }\n",
+            "people/users/ann/home.nix": "{ }\n",
+        },
+    )
+    cfg = load(root / "nix-surveyor.toml")
+    host = root / "systems/x86_64-linux/alpha/default.nix"
+    user = root / "people/users/ann/home.nix"
+    assert cfg.consumer_label(host) == "host:alpha"
+    assert cfg.consumer_label(user) == "user:ann"
+    assert impact.classify(cfg, host) == "host"
+    assert impact.classify(cfg, user) == "user"
+    assert "   ↳ affects host: alpha" in impact.report_for_path(cfg, host)
+    assert "   ↳ user `ann` not currently imported by any host" in impact.report_for_path(cfg, user)
+
+
+def test_impact_reports_deleted_files(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    for args in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True)
+    (ws / "modules" / "web.nix").unlink()
+    paths, ok = impact.changed_files(cfg)
+    assert ok
+    assert ws / "modules" / "web.nix" in paths
+    report = impact.report_for_path(cfg, ws / "modules" / "web.nix")
+    assert report[0] == "📄 fleet-config/modules/web.nix  (module, deleted)"
+
+
+def test_impact_fails_without_vcs_or_with_missing_file(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    assert impact.run(cfg, [], changed=True) == 1
+    present = str(ws / "modules" / "web.nix")
+    assert impact.run(cfg, [present], changed=False) == 0
+    assert impact.run(cfg, [present, str(ws / "nope.nix")], changed=False) == 1
+
+
+def test_imports_index_refuses_when_nothing_found(ws: Path):
+    for host in ("alpha", "beta"):
+        (ws / "hosts" / host / "default.nix").write_text("{ }\n")
+    assert imports_index.render(load(ws / "nix-surveyor.toml")) is None
+
+
+def test_cli_docs_continues_after_write_failure(ws: Path):
+    (ws / "docs" / "OPTIONS.md").mkdir(parents=True)  # can't be replaced by a file
+    assert main(["-C", str(ws), "docs", "options", "imports"]) == 1
+    assert (ws / "docs" / "IMPORTS.md").is_file()
+    assert sorted(p.name for p in (ws / "docs").iterdir()) == ["IMPORTS.md", "OPTIONS.md"]
+
+
+def test_options_index_follows_directory_imports(ws: Path):
+    write(
+        ws,
+        {
+            "hosts/gamma/default.nix": '{ imports = [ ./common "${self}/modules/shared" ]; }\n',
+            "hosts/gamma/common/default.nix": "{ }\n",
+            "modules/shared/default.nix": "{ }\n",
+        },
+    )
+    loaded = options_index.module_to_hosts(load(ws / "nix-surveyor.toml"))
+    assert loaded[ws / "hosts" / "gamma" / "common" / "default.nix"] == {"gamma"}
+    assert loaded[ws / "modules" / "shared" / "default.nix"] == {"gamma"}
+
+
+def test_options_index_dotted_namespace_and_ties(tmp_path: Path):
+    root = tmp_path / "flake"
+    write(
+        root,
+        {
+            "nix-surveyor.toml": 'namespace = "services.acme"\nmodule_dirs = ["modules"]\n',
+            # Two files extending one namespace: listed by file, whatever rglob yields.
+            "modules/b.nix": "{\n  options.services.acme.web = { port = 1; };\n}\n",
+            "modules/a.nix": "{\n  options.services.acme.web = { enable = 1; };\n}\n",
+        },
+    )
+    text = options_index.render(load(root / "nix-surveyor.toml"))
+    assert text is not None
+    assert "\n## `services.acme.web`\n" in text
+    assert text.index("flake/modules/a.nix") < text.index("flake/modules/b.nix")
+
+
+def test_revdeps_owns_nested_inputs(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    tree = {
+        "path": "/nix/store/aaa-source",
+        "inputs": {
+            "vendor": {
+                "path": "/nix/store/bbb-source",
+                "inputs": {
+                    "presets": {"path": "/nix/store/ccc-source", "inputs": {}},
+                    "hw": {"path": "/nix/store/ddd-source", "inputs": {}},
+                },
+            },
+            "hw": {"path": "/nix/store/ddd-source", "inputs": {}},
+        },
+    }
+    lock = {
+        "root": "root",
+        "nodes": {
+            "root": {"inputs": {"vendor": "vendor", "hw": "hw"}},
+            "vendor": {
+                "inputs": {"presets": "presets", "hw": ["hw"]},
+                "original": {"owner": "someone"},
+            },
+            "presets": {"original": {"owner": "acme"}},
+            "hw": {"original": {"owner": "acme"}},
+        },
+    }
+    roots, owned = revdeps.input_roots(cfg, tree, lock)
+    assert owned == {"fleet-config", "hw", "vendor/presets"}
+    assert roots["/nix/store/ddd-source"] == "hw"
