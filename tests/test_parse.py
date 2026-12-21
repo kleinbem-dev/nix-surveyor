@@ -437,3 +437,109 @@ def test_unknown_input_is_other_without_kinds():
 def test_custom_users_dir():
     e = classify('"${self}/people/ann/nixos.nix"', users_dir="people")
     assert (e.kind, e.label) == ("user", "user:ann")
+
+
+def test_nested_users_dir():
+    e = classify('"${self}/people/users/alice/home.nix"', users_dir="people/users")
+    assert (e.kind, e.label) == ("user", "user:alice")
+
+
+# ---------------------------------------------------------------------------
+# strings inside interpolations, block comments, scoping
+# ---------------------------------------------------------------------------
+
+
+def test_strip_string_inside_interpolation(tmp_path: Path):
+    """An inner `''` or `"` inside `${…}` doesn't end the outer string."""
+    f = tmp_path / "m.nix"
+    f.write_text(
+        "{ lib, cfg, ... }:\n"
+        "let\n"
+        "  script = ''\n"
+        "    ${lib.optionalString cfg.x ''\n"
+        "      echo inner\n"
+        "    ''}\n"
+        "  '';\n"
+        '  label = "${"my.fake.enable = true;"}";\n'
+        "in\n"
+        "{\n"
+        '  options.my.demo = { enable = lib.mkEnableOption "demo"; };\n'
+        "}\n"
+    )
+    assert [d.namespace for d in declarations_in_file(f)] == ["my.demo"]
+    assert consumer_paths_in_file(f) == set()
+
+
+def test_strip_dollar_dollar_is_literal():
+    out = strip_comments_and_strings('a = "$${x}"; my.b.enable = true;')
+    assert "my.b.enable = true;" in out
+
+
+def test_extract_imports_skips_block_comments(tmp_path: Path):
+    f = tmp_path / "host.nix"
+    f.write_text("{\n  imports = [ /* [ */ ./real.nix /* ./old.nix */ ];\n}\n")
+    assert [e.label for e in extract_imports_in_file(f)] == ["./real.nix"]
+
+
+def test_extract_imports_takes_outermost_list(tmp_path: Path):
+    """A nested container's list may come first; inline `{ imports = … }` counts."""
+    f = tmp_path / "host.nix"
+    f.write_text(
+        "{\n"
+        "  containers.demo.config = {\n"
+        "    imports = [ ./inner.nix ];\n"
+        "  };\n"
+        "  imports = [ ./real.nix ];\n"
+        "}\n"
+    )
+    assert [e.label for e in extract_imports_in_file(f)] == ["./real.nix"]
+    g = tmp_path / "inline.nix"
+    g.write_text("{ imports = [ ./hw.nix ]; }\n")
+    assert [e.label for e in extract_imports_in_file(g)] == ["./hw.nix"]
+
+
+def test_declarations_on_one_line(tmp_path: Path):
+    f = tmp_path / "m.nix"
+    f.write_text("{ options.my.a = { }; options.my.b = { }; options.weird.c = 1; }\n")
+    assert [d.namespace for d in declarations_in_file(f)] == ["my.a", "my.b"]
+    assert [p for p, _ in any_options_decls_in_file(f)] == ["my.a", "my.b", "weird.c"]
+
+
+def test_consumer_paths_ignore_mkoption_declarations(tmp_path: Path):
+    f = tmp_path / "preset.nix"
+    f.write_text(
+        "{ lib, ... }: {\n"
+        '  options.my.demo.enable = lib.mkEnableOption "demo";\n'
+        "  config.my.other.enable = true;\n"
+        "}\n"
+    )
+    assert consumer_paths_in_file(f) == {"my.other.enable"}
+
+
+def test_identifier_ending_in_quotes_is_no_string(tmp_path: Path):
+    f = tmp_path / "m.nix"
+    f.write_text(
+        "{ pkgs, lib, ... }:\n"
+        "let\n"
+        "  foo'' = pkgs.hello;\n"
+        "  bin = \"${foo''}/bin\";\n"
+        "in\n"
+        "{\n"
+        '  options.my.demo = { enable = lib.mkEnableOption "demo"; };\n'
+        "}\n"
+    )
+    assert [d.namespace for d in declarations_in_file(f)] == ["my.demo"]
+
+
+def test_extract_imports_prefers_returned_module_over_let_helper(tmp_path: Path):
+    f = tmp_path / "host.nix"
+    f.write_text(
+        "{ ... }:\n"
+        "let\n"
+        "  helper = { imports = [ ./inner.nix ]; };\n"
+        "in\n"
+        "{\n"
+        "  imports = [ ./real.nix ];\n"
+        "}\n"
+    )
+    assert [e.label for e in extract_imports_in_file(f)] == ["./real.nix"]

@@ -16,6 +16,7 @@ def test_worktree_rename_does_not_skip_next_entry(tmp_path: Path):
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "config", "user.email", "t@t")
     _git(tmp_path, "config", "user.name", "t")
+    _git(tmp_path, "config", "status.renames", "true")
     (tmp_path / "Ra.nix").write_text("\n".join(map(str, range(50))))
     (tmp_path / "z.nix").write_text("x\n")
     _git(tmp_path, "add", ".")
