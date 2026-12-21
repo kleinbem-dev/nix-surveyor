@@ -103,15 +103,20 @@ class Config:
     def relpath(self, path: Path) -> str:
         return self.rel(path).as_posix()
 
+    def host_or_user(self, path: Path) -> tuple[str, str] | None:
+        """("host" | "user", name) for a path under the hosts or users
+        directory, which may be nested (`systems/x86_64-linux`)."""
+        for kind, base in (("host", self.hosts_path), ("user", self.users_path)):
+            if path != base and path.is_relative_to(base):
+                return kind, path.relative_to(base).parts[0]
+        return None
+
     def consumer_label(self, path: Path) -> str:
         """`host:<name>`, `user:<name>`, `<kind>:<path>` for a sibling."""
+        if owner := self.host_or_user(path):
+            return f"{owner[0]}:{owner[1]}"
         rel = self.rel(path)
         parts = rel.parts
-        if len(parts) >= 3 and parts[0] == self.name:
-            if parts[1] == self.hosts_dir:
-                return f"host:{parts[2]}"
-            if parts[1] == self.users_dir:
-                return f"user:{parts[2]}"
         if parts and parts[0] in self.siblings:
             return f"{self.siblings[parts[0]]}:{rel.as_posix()}"
         return rel.as_posix()

@@ -15,7 +15,7 @@ from .parse import (
     extract_imports_in_file,
     iter_nix_files,
 )
-from .render import header
+from .render import header, write_doc
 
 
 def module_to_hosts(cfg: Config) -> dict[Path, set[str]]:
@@ -39,11 +39,12 @@ def module_to_hosts(cfg: Config) -> dict[Path, set[str]]:
                 if e.kind == "module":
                     candidate = cfg.root / e.label
                 elif e.kind == "local":
-                    rel = e.label.removeprefix("./")
-                    candidate = (cur.parent / rel).resolve()
-                    if candidate.suffix != ".nix":
-                        continue
+                    candidate = (cur.parent / e.label.removeprefix("./")).resolve()
                 else:
+                    continue
+                if candidate.is_dir():
+                    candidate /= "default.nix"
+                elif e.kind == "local" and candidate.suffix != ".nix":
                     continue
                 if candidate.exists():
                     out[candidate].add(host_dir.name)
@@ -78,7 +79,7 @@ def render(cfg: Config) -> str | None:
 
     by_top: dict[str, list[Declaration]] = defaultdict(list)
     for d in decls:
-        top = d.namespace.split(".")[1] if "." in d.namespace else d.namespace
+        top = d.namespace.removeprefix(f"{ns}.").split(".")[0]
         by_top[f"{ns}.{top}"].append(d)
 
     lines = [
@@ -102,7 +103,8 @@ def render(cfg: Config) -> str | None:
 
     for top in sorted(by_top):
         lines += [f"## `{top}`", ""]
-        for decl in sorted(by_top[top], key=lambda d: d.namespace):
+        # Ties (two files extending one namespace) by file: rglob order isn't stable.
+        for decl in sorted(by_top[top], key=lambda d: (d.namespace, cfg.relpath(d.file), d.line)):
             lines += [f"### `{decl.namespace}`", ""]
             lines.append(f"- **Declared:** `{cfg.relpath(decl.file)}:{decl.line}`")
             if decl.sub_options:
@@ -140,7 +142,7 @@ def run(cfg: Config) -> int:
             file=sys.stderr,
         )
         return 1
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(text, encoding="utf-8")
+    if not write_doc(cfg, out, text):
+        return 1
     print(f"✅ Wrote {cfg.relpath(out)}")
     return 0
