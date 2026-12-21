@@ -76,6 +76,8 @@ Python scripts that build on the parser, `overlays.default` adds
 `python3Packages.nix-surveyor`:
 
 ```python
+from pathlib import Path
+
 from nix_surveyor.config import find_config, load
 from nix_surveyor.parse import declarations_in_file
 
