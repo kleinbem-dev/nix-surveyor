@@ -30,6 +30,7 @@ README describes the commands and `nix-surveyor.toml`.
 - `parse.py` keeps offsets stable (`strip_comments_and_strings` blanks with
   spaces): `lint` reports line numbers from it.
 - `just test` and `just lint` before a PR; CI runs `nix flake check` and
-  `just e2e`. Run `just e2e` yourself after touching a `nix` call: consumers'
-  CI runs Determinate Nix, where `nix flake archive --dry-run` fails on a git
-  checkout.
+  `just e2e`. After touching a `nix` call, let CI's e2e step pass before you
+  trust it: CI runs Determinate Nix, which differs from upstream Nix (lazy
+  trees with per-call placeholder store paths, no `flake archive --dry-run`
+  on a git checkout, `flake metadata` without `path` while lazy).

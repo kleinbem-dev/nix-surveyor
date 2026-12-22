@@ -31,19 +31,6 @@ expect() {
   }
 }
 
-# DIAG (temporary)
-nix --version
-nix config show | grep -i lazy || true
-L="--option lazy-trees false"
-nix flake metadata --json $L | python3 -c 'import json,sys; m=json.load(sys.stdin); print("META", {k: v for k, v in m.items() if k != "locks"})'
-echo "GETFLAKE1 $(nix eval --impure --raw $L --expr '(builtins.getFlake (toString ./.)).outPath')"
-echo "GETFLAKE2 $(nix eval --impure --raw $L --expr '(builtins.getFlake (toString ./.)).outPath')"
-for i in 1 2; do
-  nix eval --impure --json $L .#nixosConfigurations.alpha --apply 'c: [ (builtins.head (builtins.filter (f: builtins.match ".*nixos/modules.*" f != null) (builtins.concatMap (n: map (i: i.file) n.imports) c.graph))) ] ++ builtins.filter (f: builtins.match ".*(web.nix|hosts/alpha).*" f != null) (map (n: n.file) c.graph)'
-  echo
-done
-PYTHONPATH="$repo/src" python3 -c 'from nix_surveyor.revdeps import store_path; print("CALC", store_path("sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE="))'
-
 surveyor docs
 expect docs/OPTIONS.md '### `my.web`'
 expect docs/OPTIONS.md '- **Declared:** `fleet/modules/web.nix:4`'
