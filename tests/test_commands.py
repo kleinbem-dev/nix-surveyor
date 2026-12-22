@@ -188,6 +188,17 @@ def test_revdeps_helpers(ws: Path):
         "cache.nix",
     )
     assert revdeps.locate(cfg, "/etc/x.nix", roots) is None
+    # A directory module of the flake itself, found in the checkout.
+    assert revdeps.locate(cfg, "/nix/store/aaa-source/hosts/alpha", roots) == (
+        "fleet-config",
+        "hosts/alpha/default.nix",
+    )
+    # Not for an input that happens to carry the flake's name.
+    twin = {**roots, "/nix/store/zzz-source": "fleet-config"}
+    assert revdeps.locate(cfg, "/nix/store/zzz-source/hosts/alpha", twin) == (
+        "fleet-config",
+        "hosts/alpha",
+    )
     assert revdeps.fmt_consumers({"a", "b", "ann@a"}, {"a", "b"}) == "all hosts; hm: ann@a"
 
     text = revdeps.render(

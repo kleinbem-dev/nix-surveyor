@@ -15,6 +15,7 @@ README describes the commands and `nix-surveyor.toml`.
 | `src/nix_surveyor/index.py` | Also the shared evaluation (`collect` → `Survey`) that OPTIONS.md, REVDEPS.md and the index render from. |
 | `src/nix_surveyor/index.nix` | What `index` applies to each evaluated host. Inside a submodule it forces booleans only: disabled entries hold values that don't evaluate. |
 | `tests/` | pytest; `test_commands.py` builds a small fleet in `tmp_path`, `test_index.py` evaluates `index.nix` with `nix-instantiate`. |
+| `tests/e2e/` | A fixture fleet and `run.sh`: `docs` and `impact` on a git checkout with the real `nix` (`just e2e`, a CI step). |
 | `package.nix` | buildPythonPackage; the build runs the tests. |
 
 ## Rules
@@ -28,4 +29,8 @@ README describes the commands and `nix-surveyor.toml`.
   replaces a good document.
 - `parse.py` keeps offsets stable (`strip_comments_and_strings` blanks with
   spaces): `lint` reports line numbers from it.
-- `just test` and `just lint` before a PR; CI runs `nix flake check`.
+- `just test` and `just lint` before a PR; CI runs `nix flake check` and
+  `just e2e`. After touching a `nix` call, let CI's e2e step pass before you
+  trust it: CI runs Determinate Nix, which differs from upstream Nix (lazy
+  trees with per-call placeholder store paths, no `flake archive --dry-run`
+  on a git checkout, `flake metadata` without `path` while lazy).

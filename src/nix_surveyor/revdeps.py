@@ -12,6 +12,8 @@ nix call.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import shlex
@@ -54,7 +56,11 @@ class Nix:
 
     def json(self, args: list[str], timeout: int = 600) -> Any:
         res = subprocess.run(
-            ["nix", *args, *self.overrides, "--json"],
+            # Determinate Nix's lazy trees give every call its own placeholder
+            # store paths, so files from one couldn't be matched with inputs
+            # from another. Upstream Nix only warns about the unknown setting.
+            # no-link: lazy trees work as designed, nothing to fix upstream.
+            ["nix", *args, *self.overrides, "--option", "lazy-trees", "false", "--json"],
             cwd=self.cfg.root,
             capture_output=True,
             text=True,
@@ -67,6 +73,48 @@ class Nix:
             errors = [ln for ln in lines if ln.startswith("error: ")]
             raise RuntimeError((errors or lines or [f"nix exited {res.returncode}"])[-1])
         return json.loads(res.stdout)
+
+
+_BASE32 = "0123456789abcdfghijklmnpqrsvwxyz"
+
+
+def store_path(nar_hash: str, name: str = "source") -> str:
+    """Where Nix keeps a fetched tree with this NAR hash (`sha256-<base64>`).
+    Computed here because `nix flake archive --dry-run`, which would print
+    it, fails on a git checkout under Determinate Nix
+    (tracking: kleinbem-dev/nix-surveyor#15)."""
+    algo, _, digest = nar_hash.partition("-")
+    digest += "=" * (-len(digest) % 4)  # Nix also accepts it unpadded
+    inner = f"source:{algo}:{base64.b64decode(digest).hex()}:/nix/store:{name}"
+    folded = bytearray(20)
+    for i, byte in enumerate(hashlib.sha256(inner.encode()).digest()):
+        folded[i % 20] ^= byte
+    n = int.from_bytes(folded, "little")
+    return f"/nix/store/{''.join(_BASE32[(n >> (5 * i)) & 31] for i in reversed(range(32)))}-{name}"
+
+
+def lock_tree(root: str, lock: dict) -> dict:
+    """The `{path, inputs}` tree `nix flake archive` prints, from the root's
+    store path and the lock. Like there, a `follows` is no entry of its own:
+    its target is listed where it is locked."""
+
+    def tree(node: str, parent: str, seen: frozenset[str]) -> dict[str, dict]:
+        out: dict[str, dict] = {}
+        for name, child in sorted(lock["nodes"].get(node, {}).get("inputs", {}).items()):
+            if not isinstance(child, str) or child in seen or child not in lock["nodes"]:
+                continue
+            locked = lock["nodes"][child].get("locked", {})
+            # Without a NAR hash (a relative `path:` input) it lives in its
+            # parent's tree; its own inputs are still fetched trees.
+            path = (
+                store_path(locked["narHash"], locked.get("name", "source"))
+                if locked.get("narHash")
+                else parent
+            )
+            out[name] = {"path": path, "inputs": tree(child, path, seen | {child})}
+        return out
+
+    return {"path": root, "inputs": tree(lock["root"], root, frozenset({lock["root"]}))}
 
 
 def _lock_node(lock: dict, ref: str | list[str]) -> str | None:
@@ -116,7 +164,10 @@ def locate(cfg: Config, file: str, roots: dict[str, str]) -> Loc | None:
     if ", via option flake." in path:
         src, opt = path.split(", via option flake.", 1)
         path = f"{src}#{opt}"
-    elif os.path.isdir(file):
+    # A directory module. The flake's own tree is looked up in the checkout:
+    # evaluating a git flake doesn't have to copy it to the store.
+    # Only for the flake's root, the first one: an input may carry its name.
+    elif os.path.isdir(file) or (root == next(iter(roots)) and (cfg.root / path).is_dir()):
         path = f"{path}/default.nix" if path else "default.nix"
     return roots[root], path
 
@@ -142,9 +193,10 @@ def fmt_consumers(consumers: set[str], all_hosts: set[str]) -> str:
 def discover(nix: Nix, cfg: Config) -> tuple[list[str], dict[str, str], set[str]]:
     """Host names, and input_roots() for the flake as locked."""
     hosts = nix.json(["eval", "--impure", ".#nixosConfigurations", "--apply", "builtins.attrNames"])
-    tree = nix.json(["flake", "archive", "--dry-run"])
-    lock = json.loads((cfg.root / "flake.lock").read_text())
-    return (hosts, *input_roots(cfg, tree, lock))
+    # The lock as evaluated, so with NIX_OVERRIDES applied.
+    meta = nix.json(["flake", "metadata"])
+    lock = meta["locks"]
+    return (hosts, *input_roots(cfg, lock_tree(meta["path"], lock), lock))
 
 
 def eval_hosts(nix: Nix, hosts: list[str], apply: str) -> dict[str, Any]:
@@ -158,7 +210,7 @@ def eval_hosts(nix: Nix, hosts: list[str], apply: str) -> dict[str, Any]:
         return dict(zip(hosts, pool.map(lambda h: _safe(eval_host, h), hosts), strict=True))
 
 
-DISCOVER_ERRORS = (RuntimeError, subprocess.SubprocessError, OSError, ValueError)
+DISCOVER_ERRORS = (RuntimeError, subprocess.SubprocessError, OSError, ValueError, KeyError)
 
 
 def gather(

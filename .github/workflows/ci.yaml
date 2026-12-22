@@ -23,6 +23,10 @@ jobs:
       - run: nix flake check -L
       - name: Smoke-test the CLI
         run: nix run . -- --version
+      # docs and impact with the runner's Nix on a git checkout, as consumers'
+      # CI runs them; the unit tests fake every nix call.
+      - name: End to end on a fixture fleet
+        run: ./tests/e2e/run.sh
 
   # A merge reaches nix-config only once its flake.lock moves (nightly
   # otherwise), so once main is green ask its Maintain Flake to bump this input.
