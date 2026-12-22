@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from nix_surveyor import index, revdeps
+from nix_surveyor import index, options_index, revdeps
 from nix_surveyor.cli import main
 from nix_surveyor.config import ConfigError, load
 
@@ -21,6 +21,10 @@ LIB_ENV = "NIX_SURVEYOR_TEST_LIB"
 
 CONFIG = """
 name = "fleet-config"
+regenerate_hint = "just docs"
+
+[impact.siblings]
+presets = "preset"
 
 [revdeps]
 owners = ["acme"]
@@ -389,7 +393,12 @@ def results() -> dict[str, Any]:
 
 def test_build_merges_hosts(ws: Path):
     cfg = load(ws / "nix-surveyor.toml")
-    out = index.build(cfg, ["beta", "alpha"], results(), ROOTS, {"fleet-config", "presets"})
+    survey = index.build(cfg, ["beta", "alpha"], results(), ROOTS, {"fleet-config", "presets"})
+    out = survey.document
+    assert survey.hosts == ["alpha", "beta"]
+    # Every input's files, for REVDEPS.md; the document keeps the owned ones.
+    assert survey.files[("nixpkgs", "nixos/x.nix")] == {"alpha"}
+    assert survey.disabled == {("presets", "cache.nix"): {"alpha"}}
 
     assert out["version"] == index.SCHEMA
     assert out["hosts"] == ["alpha", "beta"]
@@ -430,6 +439,125 @@ def test_build_merges_hosts(ws: Path):
     assert list(out["options"]) == sorted(out["options"])
 
 
+def document(**options: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "namespaces": ["my"],
+        "hosts": ["alpha", "beta"],
+        "unread_values": [],
+        "options": {k.replace("__", "."): v for k, v in options.items()},
+    }
+
+
+def opt(declared: str, set_by: dict[str, list[str]] | None = None, **kw: Any) -> dict[str, Any]:
+    """An index entry; pass `element=True` for one whose setters are unknown."""
+    element = kw.pop("element", False)
+    return {
+        "type": "str",
+        "declared": [declared],
+        "modules": [],
+        "set_by": None if element else set_by or {},
+        **kw,
+    }
+
+
+def test_options_doc_groups_by_feature(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    text = options_index.render(
+        cfg,
+        {
+            **document(),
+            "options": {
+                "my.web.enable": opt(
+                    "fleet-config/modules/web.nix:5",
+                    {"fleet-config/hosts/alpha/default.nix": ["alpha"]},
+                    true_on=["alpha"],
+                ),
+                "my.web.tls.enable": opt("presets/lib/tls.nix:9", true_on=[]),
+                "my.web.tls.port": opt(
+                    "presets/lib/tls.nix:12", {"presets/cache.nix": ["alpha", "beta"]}
+                ),
+                "my.web.port": opt(
+                    "fleet-config/modules/web.nix:3",
+                    {"fleet-config/users/ann/home.nix": ["ann@alpha"], "other/x.nix": ["beta"]},
+                ),
+                "my.sites": opt("fleet-config/modules/web.nix:20"),
+                "my.sites.<name>.root": opt("fleet-config/modules/web.nix:22", element=True),
+                "my.base.debug": opt("fleet-config/modules/base.nix", true_on=["alpha", "beta"]),
+                "my.user": opt("fleet-config/modules/base.nix:2"),
+                # A submodule holding options is no entry of its own.
+                "my.svc": opt("fleet-config/modules/svc.nix:1", {"x/y.nix": ["alpha"]})
+                | {"type": "submodule"},
+                "my.svc.net.port": opt("fleet-config/modules/svc.nix:7"),
+                "my.flag": opt("fleet-config/modules/base.nix:4", true_on=["alpha", "beta"]),
+            },
+        },
+    )
+    assert text.startswith("# `my.*` Options Index\n")
+    assert "> Regenerate with `just docs`." in text
+    assert "**Options indexed:** 11 in 6 groups  \n**Hosts evaluated:** 2" in text
+    # tls has its own enable but belongs to the outermost feature, my.web.
+    web = text[
+        text.index("### `my.web`") : text.index("## `my.sites`")
+        if "## `my.sites`" in text[text.index("### `my.web`") :]
+        else None
+    ]
+    assert (
+        "- **Declared:** `fleet-config/modules/web.nix:3`, `presets/lib/tls.nix:9`\n"
+        "- **Sub-options:** `enable`, `port`, `tls.enable`, `tls.port`\n"
+        "- **Configured in:** `host:alpha`, `other/x.nix`, `preset:presets/cache.nix`, `user:ann`\n"
+        "- **Enabled on:** alpha\n"
+    ) in web
+    # No enable: grouped by the set holding the option, without an "Enabled on".
+    sites = text[text.index("### `my.sites`") :].split("\n\n")[1]
+    assert sites == (
+        "- **Declared:** `fleet-config/modules/web.nix:20`\n"
+        "- **Sub-options:** `<name>.root`\n"
+        "- **Configured in:** _(not set anywhere)_"
+    )
+    base = text[text.index("### `my.base`") :].split("\n\n")[1]
+    assert base.startswith(
+        "- **Declared:** `fleet-config/modules/base.nix`\n- **Sub-options:** `debug`"
+    )
+    # Options right below the namespace are their own groups.
+    assert (
+        "## `my.user`\n\n### `my.user`\n\n- **Declared:** `fleet-config/modules/base.nix:2`\n- **Configured in:**"
+        in text
+    )
+    assert "### `my.svc`\n" not in text
+    assert (
+        "## `my.svc`\n\n### `my.svc.net`\n\n- **Declared:** `fleet-config/modules/svc.nix:7`\n- **Sub-options:** `port`\n"
+        in text
+    )
+    flag = text[text.index("### `my.flag`") :].split("\n\n")[1]
+    assert flag.endswith("- **Enabled on:** all hosts")
+    assert text.index("## `my.base`") < text.index("## `my.flag`") < text.index("## `my.web`")
+
+
+def test_options_doc_namespaces_and_unread_values(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    text = options_index.render(
+        cfg,
+        {
+            "namespaces": ["modules", "services.acme"],
+            "hosts": ["alpha"],
+            "unread_values": ["alpha"],
+            "options": {
+                "modules.shell.enable": opt("fleet-config/hm/shell.nix:3", true_on=["ann@alpha"]),
+                'services.acme.web."a.b"': opt("fleet-config/modules/a.nix:2"),
+                "services.acme.web.enable": opt("fleet-config/modules/b.nix:2", true_on=[]),
+            },
+        },
+    )
+    assert text.startswith("# `modules.*`, `services.acme.*` Options Index\n")
+    assert "**Incomplete:** on `alpha` a value didn't evaluate" in text
+    assert "- **Enabled on:** hm: ann@alpha" in text
+    # A dotted namespace: the top section is the attribute below it.
+    assert "\n## `services.acme.web`\n\n### `services.acme.web`\n" in text
+    assert "- **Declared:** `fleet-config/modules/a.nix:2`, `fleet-config/modules/b.nix:2`" in text
+    assert '- **Sub-options:** `"a.b"`, `enable`' in text
+    assert "- **Enabled on:** _(nowhere)_" in text
+
+
 def test_dumps_is_line_oriented():
     text = index.dumps({"a": {"b": ["x", "y"], "c": {}}, "d": None})
     assert text == '{\n  "a": {\n    "b": ["x", "y"],\n    "c": {}\n  },\n  "d": null\n}'
@@ -449,6 +577,11 @@ def fake_nix(monkeypatch: pytest.MonkeyPatch, hosts: dict[str, Any]) -> list[str
         res = hosts[args[2].rsplit(".", 1)[1]]
         if isinstance(res, Exception):
             raise res
+        if args[-1] == revdeps.APPLY:  # the module graphs alone
+            return {
+                "nixos": res["nixos"]["files"],
+                "hm": {u: s["files"] for u, s in res["hm"].items()},
+            }
         return res
 
     monkeypatch.setattr(revdeps.Nix, "json", fake)
@@ -523,12 +656,62 @@ def test_cli_index_retries_without_submodule_values(
     assert "without booleans inside submodules" in err
 
 
+def test_cli_docs_evaluates_once_for_all_documents(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    write(ws, {"hosts/alpha/default.nix": "{ imports = [ ./disk.nix ]; }\n"})
+    seen = fake_nix(monkeypatch, results())
+    assert main(["-C", str(ws), "docs"]) == 0
+    docs = ws / "docs"
+    assert sorted(p.name for p in docs.iterdir()) == [
+        "IMPORTS.md",
+        "OPTIONS.md",
+        "REVDEPS.md",
+        index.FILENAME,
+    ]
+    assert len(seen) == 2  # one evaluation per host, shared
+    assert "- **Enabled on:** alpha" in (docs / "OPTIONS.md").read_text()
+    revdeps_md = (docs / "REVDEPS.md").read_text()
+    assert "- `modules/web.nix` ← all hosts" in revdeps_md
+    assert "- `cache.nix` ← — _(disabledModules: alpha)_" in revdeps_md
+
+    # revdeps alone reads the module graphs only, and writes the same.
+    seen.clear()
+    before = (docs / "REVDEPS.md").read_bytes()
+    assert main(["-C", str(ws), "docs", "revdeps"]) == 0
+    assert seen == [revdeps.APPLY, revdeps.APPLY]
+    assert (docs / "REVDEPS.md").read_bytes() == before
+
+
+def test_cli_docs_keeps_old_documents_when_a_host_fails(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    write(ws, {"hosts/alpha/default.nix": "{ imports = [ ./disk.nix ]; }\n"})
+    docs = ws / "docs"
+    write(docs, {"OPTIONS.md": "old\n", "REVDEPS.md": "old\n", index.FILENAME: "old\n"})
+    fake_nix(monkeypatch, {**results(), "beta": RuntimeError("error: boom")})
+    assert main(["-C", str(ws), "docs"]) == 1
+    for name in ("OPTIONS.md", "REVDEPS.md", index.FILENAME):
+        assert (docs / name).read_text() == "old\n"
+    # The document that needs no evaluation is still written.
+    assert (docs / "IMPORTS.md").is_file()
+    assert "refusing to overwrite OPTIONS.md" in capsys.readouterr().err
+
+
+def test_cli_docs_continues_after_write_failure(ws: Path, monkeypatch: pytest.MonkeyPatch):
+    (ws / "docs" / "OPTIONS.md").mkdir(parents=True)  # can't be replaced by a file
+    fake_nix(monkeypatch, results())
+    assert main(["-C", str(ws), "docs", "options", "index"]) == 1
+    assert (ws / "docs" / index.FILENAME).is_file()
+    assert sorted(p.name for p in (ws / "docs").iterdir()) == ["OPTIONS.md", index.FILENAME]
+
+
 def test_cli_index_refuses_without_options(ws: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     empty = {"nixos": {"files": [node(f"{A}/modules/web.nix")], "options": []}, "hm": {}}
     fake_nix(monkeypatch, {"alpha": empty})
     assert main(["-C", str(ws), "index"]) == 1
     assert not (ws / "docs" / index.FILENAME).exists()
-    assert "No my.* options evaluated" in capsys.readouterr().err
+    assert "no my.* options evaluated" in capsys.readouterr().err
 
 
 def test_index_namespaces_config(ws: Path, capsys):

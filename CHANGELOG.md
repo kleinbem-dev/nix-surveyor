@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- `OPTIONS.md` is rendered from the evaluated index instead of a text scan. It
+  groups options by feature (the outermost attribute set with an `enable`),
+  lists every file that sets one of them, modules included, and replaces the
+  guessed "Default-enabled / Active on" with **Enabled on**, read from the
+  evaluated value. Home-manager namespaces are included. `docs options` now
+  evaluates every host.
+- `docs` evaluates once for `OPTIONS.md`, `REVDEPS.md` and the new
+  `docs index` (`surveyor-index.json`).
+
 ## 0.2.0
 
 - `nix-surveyor index` writes `surveyor-index.json`: every option under the
