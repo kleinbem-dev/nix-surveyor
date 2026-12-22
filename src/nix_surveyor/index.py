@@ -205,12 +205,21 @@ def dumps(value: Any, depth: int = 0) -> str:
 
 
 def load(cfg: Config) -> dict[str, Any] | None:
-    """The written index, or None when there is none this version reads."""
+    """The written index, or None when there is none this version reads: a
+    missing, broken or cut-down file must not stop a reader that has a
+    fallback."""
     try:
         doc = json.loads(cfg.output(FILENAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return doc if isinstance(doc, dict) and doc.get("version") == SCHEMA else None
+    shape = {"namespaces": list, "hosts": list, "files": dict, "options": dict}
+    if (
+        isinstance(doc, dict)
+        and doc.get("version") == SCHEMA
+        and all(isinstance(doc.get(key), kind) for key, kind in shape.items())
+    ):
+        return doc
+    return None
 
 
 def collect(cfg: Config) -> Survey | None:

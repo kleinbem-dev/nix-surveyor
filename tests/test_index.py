@@ -682,6 +682,9 @@ def test_impact_reports_from_the_index(ws: Path, capsys):
     assert "sets options of: `my.web`" in capsys.readouterr().out
     write(ws / "docs", {index.FILENAME: index.dumps({**doc, "version": 0})})
     assert index.load(cfg) is None
+    write(ws / "docs", {index.FILENAME: index.dumps({"version": index.SCHEMA, "options": {}})})
+    assert index.load(cfg) is None
+    write(ws / "docs", {index.FILENAME: index.dumps({**doc, "version": 0})})
     assert impact.run(cfg, [str(ws / "modules" / "glue.nix")], changed=False) == 0
     assert "sets options of" not in capsys.readouterr().out
 
