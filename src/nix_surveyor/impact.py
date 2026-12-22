@@ -15,9 +15,14 @@ from typing import Any
 
 from . import index as evaluated
 from .config import Config
-from .index import show_path
+from .index import show_path, split_path
 from .options_index import declared_in, features, usage
-from .parse import consumer_paths_in_file, declarations_in_file, iter_nix_files
+from .parse import (
+    Declaration,
+    consumer_paths_in_file,
+    declarations_in_file,
+    iter_nix_files,
+)
 from .revdeps import fmt_consumers
 
 
@@ -150,6 +155,9 @@ def evaluated_features(cfg: Config, index: dict[str, Any], label: str) -> dict[s
         row = f"   ↳ `{show_path(list(group))}` → {who or '(not set anywhere)'}"
         if enabled is not None:
             row += f"; enabled on: {enabled or 'no host'}"
+            # Those hosts were indexed without the booleans inside submodules.
+            if unread := index.get("unread_values"):
+                row += f" (not read on: {', '.join(unread)})"
         rows[show_path(list(group))] = row
     return rows
 
@@ -165,8 +173,20 @@ def evaluated_writes(index: dict[str, Any], label: str, declared: set[str]) -> l
     )
 
 
-def _covers(a: str, b: str) -> bool:
-    return a == b or a.startswith(b + ".") or b.startswith(a + ".")
+def unindexed(index: dict[str, Any], decl: Declaration) -> list[str] | None:
+    """What of a scanned declaration the index lacks: sub-option names, [] for
+    all of it, None when the index has everything."""
+    known = {
+        show_path(loc[:n])
+        for loc in map(split_path, index["options"])
+        for n in range(1, len(loc) + 1)
+    }
+    if not decl.sub_options:
+        return None if decl.namespace in known else []
+    missing = [s for s in decl.sub_options if f"{decl.namespace}.{s}" not in known]
+    if not missing:
+        return None
+    return [] if len(missing) == len(decl.sub_options) else missing
 
 
 def report_for_path(cfg: Config, path: Path, index: dict[str, Any] | None = None) -> list[str]:
@@ -182,8 +202,6 @@ def report_for_path(cfg: Config, path: Path, index: dict[str, Any] | None = None
 
     rows: dict[str, str] = {}
     loaded: list[str] = []
-    # Scan results shown next to evaluated ones are marked as such.
-    scanned = "  (scanned: not in the index)" if index is not None else ""
     if index is not None:
         loaded = index["files"].get(label, {}).get("loaded_by", [])
         if loaded:
@@ -195,15 +213,21 @@ def report_for_path(cfg: Config, path: Path, index: dict[str, Any] | None = None
                 lines.append(f"   ↳ sets options of: {', '.join(f'`{w}`' for w in writes)}")
 
     if kind in ("module", "preset"):
-        # What the scan finds and the index doesn't cover: new, or no index.
-        decls = [
-            d
-            for d in declarations_in_file(path, cfg.namespace)
-            if not any(_covers(d.namespace, name) for name in rows)
-        ]
+        # What the scan finds and the index lacks (new since it was written),
+        # marked as such; without an index, all of it.
+        decls: dict[str, tuple[Declaration, str]] = {}
+        for d in declarations_in_file(path, cfg.namespace):
+            if index is None:
+                decls[d.namespace] = (d, "")
+            elif (missing := unindexed(index, d)) is not None:
+                what = ", ".join(f"`{m}`" for m in missing)
+                decls[d.namespace] = (
+                    d,
+                    f"  (scanned: {what + ' ' if what else ''}not in the index)",
+                )
         if decls:
-            consumers = consumers_of_namespaces(cfg, {d.namespace for d in decls})
-            for d in sorted(decls, key=lambda x: x.namespace):
+            consumers = consumers_of_namespaces(cfg, set(decls))
+            for d, scanned in (decls[ns] for ns in sorted(decls)):
                 cs = sorted(consumers.get(d.namespace, set()))
                 if cs:
                     lines.append(f"   ↳ `{d.namespace}` → {', '.join(cs)}{scanned}")

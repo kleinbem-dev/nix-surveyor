@@ -614,7 +614,7 @@ def test_impact_reports_from_the_index(ws: Path, capsys):
     write(
         ws,
         {
-            "modules/web.nix": '{ lib, ... }: {\n  options.my.web = { enable = lib.mkEnableOption "w"; };\n  options.my.fresh = { enable = lib.mkEnableOption "f"; };\n}\n',
+            "modules/web.nix": '{ lib, ... }: {\n  options.my.web = { enable = lib.mkEnableOption "w"; extra = lib.mkOption { }; };\n  options.my.fresh = { enable = lib.mkEnableOption "f"; };\n}\n',
             "modules/glue.nix": "{ my.web.port = 1; }\n",
             "lib/tls.nix": "{ }\n",
         },
@@ -650,9 +650,16 @@ def test_impact_reports_from_the_index(ws: Path, capsys):
         "📄 fleet-config/modules/web.nix  (module)",
         "   ↳ loaded by: all hosts",
         "   ↳ `my.web` → fleet-config/modules/glue.nix, host:alpha; enabled on: alpha",
-        # Declared in the working copy, not evaluated yet.
+        # Declared in the working copy, not evaluated yet: a whole feature,
+        # and one option next to indexed ones.
         "   ↳ `my.fresh` → (no opt-ins detected)  (scanned: not in the index)",
+        "   ↳ `my.web` → (no opt-ins detected)  (scanned: `extra` not in the index)",
     ]
+    # A host read without its submodule booleans: "enabled on" says so.
+    partial = impact.report_for_path(
+        cfg, ws / "modules" / "web.nix", {**doc, "unread_values": ["beta"]}
+    )
+    assert partial[2].endswith("; enabled on: alpha (not read on: beta)")
     # A helper that only holds the text of an option still reaches its feature.
     assert impact.report_for_path(cfg, ws / "lib" / "tls.nix", doc) == [
         "📄 fleet-config/lib/tls.nix  (module)",
