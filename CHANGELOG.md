@@ -10,6 +10,9 @@
   evaluates every host.
 - `docs` evaluates once for `OPTIONS.md`, `REVDEPS.md` and the new
   `docs index` (`surveyor-index.json`).
+- `impact` reports from the written index when there is one: who loads the
+  file, who sets the features it declares and where they are enabled. The
+  text scan covers what the index doesn't have yet.
 
 ## 0.2.0
 

@@ -1,15 +1,24 @@
 """Blast radius of changed files: which hosts, users and presets consume what
 a file declares. Run before committing, to catch the edit to a module that two
-other hosts also use."""
+other hosts also use.
+
+With a written surveyor-index.json it reports from the evaluation: who loads
+the file, who sets the features it declares and where they are enabled. The
+text scan fills in what the index doesn't know yet (a new option, no index)."""
 
 from __future__ import annotations
 
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
+from . import index as evaluated
 from .config import Config
+from .index import show_path
+from .options_index import declared_in, features, usage
 from .parse import consumer_paths_in_file, declarations_in_file, iter_nix_files
+from .revdeps import fmt_consumers
 
 
 class ScanError(Exception):
@@ -127,33 +136,87 @@ def hosts_importing_preset(cfg: Config, path: Path) -> list[str]:
     return _hosts_mentioning(cfg, f"nixosModules.{stem}")
 
 
-def report_for_path(cfg: Config, path: Path) -> list[str]:
+def evaluated_features(cfg: Config, index: dict[str, Any], label: str) -> dict[str, str]:
+    """Feature → report line, for the features `label` declares an option of."""
+    options = index["options"]
+    rows: dict[str, str] = {}
+    for group, feature in features(index).items():
+        paths = feature.paths
+        modules = {m for p in paths for m in options[p]["modules"]}
+        if label not in modules and label not in declared_in(options, paths):
+            continue
+        setters, enabled = usage(cfg, index, group, paths)
+        who = "(per element, not tracked)" if setters is None else ", ".join(setters)
+        row = f"   ↳ `{show_path(list(group))}` → {who or '(not set anywhere)'}"
+        if enabled is not None:
+            row += f"; enabled on: {enabled or 'no host'}"
+        rows[show_path(list(group))] = row
+    return rows
+
+
+def evaluated_writes(index: dict[str, Any], label: str, declared: set[str]) -> list[str]:
+    """The features of other files that `label` sets an option of."""
+    options = index["options"]
+    return sorted(
+        name
+        for group, feature in features(index).items()
+        if (name := show_path(list(group))) not in declared
+        and any(label in (options[p]["set_by"] or {}) for p in feature.paths)
+    )
+
+
+def _covers(a: str, b: str) -> bool:
+    return a == b or a.startswith(b + ".") or b.startswith(a + ".")
+
+
+def report_for_path(cfg: Config, path: Path, index: dict[str, Any] | None = None) -> list[str]:
     kind = classify(cfg, path)
     if not path.exists():
         return [
             f"📄 {cfg.relpath(path.resolve())}  ({kind}, deleted)",
             "   ↳ deleted — check what imported it (REVDEPS.md, IMPORTS.md)",
         ]
-    lines = [f"📄 {cfg.relpath(path.resolve())}  ({kind})"]
+    label = cfg.relpath(path.resolve())
+    lines = [f"📄 {label}  ({kind})"]
     owner = cfg.host_or_user(path.resolve())
 
+    rows: dict[str, str] = {}
+    loaded: list[str] = []
+    # Scan results shown next to evaluated ones are marked as such.
+    scanned = "  (scanned: not in the index)" if index is not None else ""
+    if index is not None:
+        loaded = index["files"].get(label, {}).get("loaded_by", [])
+        if loaded:
+            lines.append(f"   ↳ loaded by: {fmt_consumers(set(loaded), set(index['hosts']))}")
+        if kind in ("module", "preset"):
+            rows = evaluated_features(cfg, index, label)
+            lines += [rows[name] for name in sorted(rows)]
+            if writes := evaluated_writes(index, label, set(rows)):
+                lines.append(f"   ↳ sets options of: {', '.join(f'`{w}`' for w in writes)}")
+
     if kind in ("module", "preset"):
-        decls = declarations_in_file(path, cfg.namespace)
+        # What the scan finds and the index doesn't cover: new, or no index.
+        decls = [
+            d
+            for d in declarations_in_file(path, cfg.namespace)
+            if not any(_covers(d.namespace, name) for name in rows)
+        ]
         if decls:
             consumers = consumers_of_namespaces(cfg, {d.namespace for d in decls})
             for d in sorted(decls, key=lambda x: x.namespace):
                 cs = sorted(consumers.get(d.namespace, set()))
                 if cs:
-                    lines.append(f"   ↳ `{d.namespace}` → {', '.join(cs)}")
+                    lines.append(f"   ↳ `{d.namespace}` → {', '.join(cs)}{scanned}")
                 elif d.default_enabled:
                     lines.append(
                         f"   ↳ `{d.namespace}` → default-enabled "
-                        "(active wherever this module is imported)"
+                        f"(active wherever this module is imported){scanned}"
                     )
                 else:
-                    lines.append(f"   ↳ `{d.namespace}` → (no opt-ins detected)")
-        # Files without options can still be imported as nixosModules.
-        if kind == "preset":
+                    lines.append(f"   ↳ `{d.namespace}` → (no opt-ins detected){scanned}")
+        # Files without options can still be imported as nixosModules. A
+        # guess from the hosts' text, so only without the evaluated answer.
+        if kind == "preset" and not loaded:
             hosts = hosts_importing_preset(cfg, path)
             if hosts:
                 lines.append(f"   ↳ imported as preset by hosts: {', '.join(hosts)}")
@@ -168,6 +231,8 @@ def report_for_path(cfg: Config, path: Path) -> list[str]:
                 lines.append(f"   ↳ user `{user}` imported by hosts: {', '.join(hosts)}")
             else:
                 lines.append(f"   ↳ user `{user}` not currently imported by any host")
+    elif loaded:
+        pass
     elif kind == "hardware":
         lines.append("   ↳ check which host imports this hardware module")
     else:
@@ -197,9 +262,10 @@ def run(cfg: Config, files: list[str], changed: bool) -> int:
     if not paths:
         return 1
 
+    index = evaluated.load(cfg)
     for i, p in enumerate(paths):
         if i:
             print()
-        for line in report_for_path(cfg, p):
+        for line in report_for_path(cfg, p, index):
             print(line)
     return 0 if scan_ok else 1

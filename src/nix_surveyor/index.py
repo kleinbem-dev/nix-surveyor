@@ -204,6 +204,15 @@ def dumps(value: Any, depth: int = 0) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def load(cfg: Config) -> dict[str, Any] | None:
+    """The written index, or None when there is none this version reads."""
+    try:
+        doc = json.loads(cfg.output(FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) and doc.get("version") == SCHEMA else None
+
+
 def collect(cfg: Config) -> Survey | None:
     """Evaluate every host. None, with the reasons on stderr, when that fails
     or finds no options: nothing may be written from a partial survey."""
