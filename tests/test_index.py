@@ -693,19 +693,31 @@ def test_impact_reports_from_the_index(ws: Path, capsys):
 def test_store_paths_from_the_lock():
     # A real pair: `nix flake metadata --json` of a flake, `.locked.narHash` and `.path`.
     assert revdeps.store_path(PRESETS_HASH) == "/nix/store/q0pahlwh22qwxzazkhjhf2553vdqz8bp-source"
+    assert revdeps.store_path(PRESETS_HASH.rstrip("=")) == revdeps.store_path(PRESETS_HASH)
+    assert revdeps.store_path(PRESETS_HASH, "presets").endswith("-presets")
+    here = revdeps.store_path(PRESETS_HASH)
     lock = {
         "root": "root",
         "nodes": {
-            "root": {"inputs": {"a": "a", "b": ["a", "c"], "gone": "nope"}},
-            "a": {"locked": {"narHash": PRESETS_HASH}, "inputs": {"c": "c", "back": "a"}},
-            "c": {"locked": {}},
+            "root": {"inputs": {"a": "a", "b": ["a", "c"], "gone": "nope", "local": "local"}},
+            "a": {
+                "locked": {"narHash": PRESETS_HASH},
+                "inputs": {"c": "c", "back": "a", "alias": ["a"]},
+            },
+            "c": {"locked": {"narHash": PRESETS_HASH, "name": "named"}},
+            # A relative path input: no hash of its own, but a hashed input.
+            "local": {"locked": {"type": "path", "path": "./local"}, "inputs": {"dep": "c"}},
         },
     }
-    here = revdeps.store_path(PRESETS_HASH)
-    # `b` follows a/c, which has no NAR hash; `back` would loop.
+    named = {"path": revdeps.store_path(PRESETS_HASH, "named"), "inputs": {}}
+    # As `nix flake archive` prints it: no entry for a follows (`b`, `alias`),
+    # none for a missing node, and `back` would loop.
     assert revdeps.lock_tree("/nix/store/r-source", lock) == {
         "path": "/nix/store/r-source",
-        "inputs": {"a": {"path": here, "inputs": {}}},
+        "inputs": {
+            "a": {"path": here, "inputs": {"c": named}},
+            "local": {"path": "/nix/store/r-source", "inputs": {"dep": named}},
+        },
     }
 
 

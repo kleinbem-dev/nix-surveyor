@@ -193,6 +193,12 @@ def test_revdeps_helpers(ws: Path):
         "fleet-config",
         "hosts/alpha/default.nix",
     )
+    # Not for an input that happens to carry the flake's name.
+    twin = {**roots, "/nix/store/zzz-source": "fleet-config"}
+    assert revdeps.locate(cfg, "/nix/store/zzz-source/hosts/alpha", twin) == (
+        "fleet-config",
+        "hosts/alpha",
+    )
     assert revdeps.fmt_consumers({"a", "b", "ann@a"}, {"a", "b"}) == "all hosts; hm: ann@a"
 
     text = revdeps.render(

@@ -84,6 +84,7 @@ def store_path(nar_hash: str, name: str = "source") -> str:
     it, fails on a git checkout under Determinate Nix
     (tracking: kleinbem-dev/nix-surveyor#15)."""
     algo, _, digest = nar_hash.partition("-")
+    digest += "=" * (-len(digest) % 4)  # Nix also accepts it unpadded
     inner = f"source:{algo}:{base64.b64decode(digest).hex()}:/nix/store:{name}"
     folded = bytearray(20)
     for i, byte in enumerate(hashlib.sha256(inner.encode()).digest()):
@@ -94,19 +95,26 @@ def store_path(nar_hash: str, name: str = "source") -> str:
 
 def lock_tree(root: str, lock: dict) -> dict:
     """The `{path, inputs}` tree `nix flake archive` prints, from the root's
-    store path and the lock. An input without a NAR hash is left out."""
+    store path and the lock. Like there, a `follows` is no entry of its own:
+    its target is listed where it is locked."""
 
-    def tree(node: str | None, seen: frozenset[str]) -> dict[str, dict]:
+    def tree(node: str, parent: str, seen: frozenset[str]) -> dict[str, dict]:
         out: dict[str, dict] = {}
-        for name, ref in sorted(lock["nodes"].get(node, {}).get("inputs", {}).items()):
-            child = _lock_node(lock, ref)
-            nar_hash = lock["nodes"].get(child, {}).get("locked", {}).get("narHash")
-            if child is None or child in seen or not nar_hash:
+        for name, child in sorted(lock["nodes"].get(node, {}).get("inputs", {}).items()):
+            if not isinstance(child, str) or child in seen or child not in lock["nodes"]:
                 continue
-            out[name] = {"path": store_path(nar_hash), "inputs": tree(child, seen | {child})}
+            locked = lock["nodes"][child].get("locked", {})
+            # Without a NAR hash (a relative `path:` input) it lives in its
+            # parent's tree; its own inputs are still fetched trees.
+            path = (
+                store_path(locked["narHash"], locked.get("name", "source"))
+                if locked.get("narHash")
+                else parent
+            )
+            out[name] = {"path": path, "inputs": tree(child, path, seen | {child})}
         return out
 
-    return {"path": root, "inputs": tree(lock["root"], frozenset({lock["root"]}))}
+    return {"path": root, "inputs": tree(lock["root"], root, frozenset({lock["root"]}))}
 
 
 def _lock_node(lock: dict, ref: str | list[str]) -> str | None:
@@ -158,7 +166,8 @@ def locate(cfg: Config, file: str, roots: dict[str, str]) -> Loc | None:
         path = f"{src}#{opt}"
     # A directory module. The flake's own tree is looked up in the checkout:
     # evaluating a git flake doesn't have to copy it to the store.
-    elif os.path.isdir(file) or (roots[root] == cfg.name and (cfg.root / path).is_dir()):
+    # Only for the flake's root, the first one: an input may carry its name.
+    elif os.path.isdir(file) or (root == next(iter(roots)) and (cfg.root / path).is_dir()):
         path = f"{path}/default.nix" if path else "default.nix"
     return roots[root], path
 

@@ -6,6 +6,10 @@
 # shellcheck disable=SC2016 # the backticks below are Markdown, matched literally
 set -euo pipefail
 
+# A caller's git environment (a hook, for one) must not redirect the fixture's
+# commits into its repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 work="$(mktemp -d)"
@@ -17,8 +21,9 @@ git() { command git -c user.name=e2e -c user.email=e2e@invalid -c commit.gpgsign
 git init -q
 git add -A
 git commit -qm fleet
-rev="$(nix eval --raw --impure --expr \
-  "(builtins.fromJSON (builtins.readFile $repo/flake.lock)).nodes.nixpkgs.locked.rev")"
+# Through the environment: a path with a space can't be spliced into Nix source.
+rev="$(LOCK="$repo/flake.lock" nix eval --raw --impure --expr \
+  '(builtins.fromJSON (builtins.readFile (builtins.getEnv "LOCK"))).nodes.nixpkgs.locked.rev')"
 nix flake lock --override-input nixpkgs "github:NixOS/nixpkgs/$rev"
 git add flake.lock
 git commit -qm lock
