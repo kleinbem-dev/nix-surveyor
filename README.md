@@ -26,7 +26,14 @@ helper function generates, options inside `types.submodule`, and definitions
 made through `mkMerge` or another module. It takes as long as evaluating the
 fleet, and a host that fails to evaluate leaves the old files in place.
 
-`docs imports`, `impact` and `lint` read the Nix sources as text: they blank
+`impact` reads the written `surveyor-index.json` when there is one: who loads
+the file, who sets the features it declares (also through a helper file that
+only holds the option's text), where they are enabled, and which other
+features the file sets. It never evaluates, so it is as current as the last
+`docs` run; what the index doesn't know yet (an option added since) comes from
+the text scan and is marked `(scanned: not in the index)`.
+
+`docs imports`, `lint` and `impact` without an index read the Nix sources as text: they blank
 comments and strings, then match `options.<ns>.… = {`, `<ns>.x.y = …`,
 `<ns> = { … }` and `imports = [ … ]`. They are fast and never evaluate, but
 only see what is written literally.

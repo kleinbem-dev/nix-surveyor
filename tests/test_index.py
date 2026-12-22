@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from nix_surveyor import index, options_index, revdeps
+from nix_surveyor import impact, index, options_index, revdeps
 from nix_surveyor.cli import main
 from nix_surveyor.config import ConfigError, load
 
@@ -608,6 +608,85 @@ def test_options_doc_element_options_without_a_holder(ws: Path):
         "- **Sub-options:** `enable`\n"
         "- **Configured in:** _(per element, not tracked)_"
     )
+
+
+def test_impact_reports_from_the_index(ws: Path, capsys):
+    write(
+        ws,
+        {
+            "modules/web.nix": '{ lib, ... }: {\n  options.my.web = { enable = lib.mkEnableOption "w"; extra = lib.mkOption { }; };\n  options.my.fresh = { enable = lib.mkEnableOption "f"; };\n}\n',
+            "modules/glue.nix": "{ my.web.port = 1; }\n",
+            "lib/tls.nix": "{ }\n",
+        },
+    )
+    write(ws.parent / "presets", {"cache.nix": "{ }\n"})
+    cfg = load(ws / "nix-surveyor.toml")
+    cfg = type(cfg)(**{**vars(cfg), "module_dirs": (ws / "modules", ws / "lib")})
+    doc = {
+        "version": index.SCHEMA,
+        "namespaces": ["my"],
+        "hosts": ["alpha", "beta"],
+        "unread_values": [],
+        "files": {
+            "fleet-config/modules/web.nix": {"loaded_by": ["alpha", "beta"], "disabled_by": []},
+            "fleet-config/modules/glue.nix": {"loaded_by": ["beta"], "disabled_by": []},
+            "presets/cache.nix": {"loaded_by": ["alpha"], "disabled_by": []},
+        },
+        "options": {
+            "my.web.enable": opt(
+                "fleet-config/modules/web.nix:2",
+                {"fleet-config/hosts/alpha/default.nix": ["alpha"]},
+                true_on=["alpha"],
+            ),
+            "my.web.port": opt(
+                "fleet-config/lib/tls.nix:1", {"fleet-config/modules/glue.nix": ["beta"]}
+            )
+            | {"modules": ["fleet-config/modules/web.nix"]},
+            "my.cache.size": opt("presets/cache.nix:1"),
+        },
+    }
+    report = impact.report_for_path(cfg, ws / "modules" / "web.nix", doc)
+    assert report == [
+        "📄 fleet-config/modules/web.nix  (module)",
+        "   ↳ loaded by: all hosts",
+        "   ↳ `my.web` → fleet-config/modules/glue.nix, host:alpha; enabled on: alpha",
+        # Declared in the working copy, not evaluated yet: a whole feature,
+        # and one option next to indexed ones.
+        "   ↳ `my.fresh` → (no opt-ins detected)  (scanned: not in the index)",
+        "   ↳ `my.web` → (no opt-ins detected)  (scanned: `extra` not in the index)",
+    ]
+    # A host read without its submodule booleans: "enabled on" says so.
+    partial = impact.report_for_path(
+        cfg, ws / "modules" / "web.nix", {**doc, "unread_values": ["beta"]}
+    )
+    assert partial[2].endswith("; enabled on: alpha (not read on: beta)")
+    # A helper that only holds the text of an option still reaches its feature.
+    assert impact.report_for_path(cfg, ws / "lib" / "tls.nix", doc) == [
+        "📄 fleet-config/lib/tls.nix  (module)",
+        "   ↳ `my.web` → fleet-config/modules/glue.nix, host:alpha; enabled on: alpha",
+    ]
+    assert impact.report_for_path(cfg, ws / "modules" / "glue.nix", doc) == [
+        "📄 fleet-config/modules/glue.nix  (module)",
+        "   ↳ loaded by: beta",
+        "   ↳ sets options of: `my.web`",
+    ]
+    assert impact.report_for_path(cfg, ws.parent / "presets" / "cache.nix", doc) == [
+        "📄 presets/cache.nix  (preset)",
+        "   ↳ loaded by: alpha",
+        "   ↳ `my.cache` → (not set anywhere)",
+    ]
+
+    # The command reads the written index; one of another version is ignored.
+    write(ws / "docs", {index.FILENAME: index.dumps(doc)})
+    assert impact.run(cfg, [str(ws / "modules" / "glue.nix")], changed=False) == 0
+    assert "sets options of: `my.web`" in capsys.readouterr().out
+    write(ws / "docs", {index.FILENAME: index.dumps({**doc, "version": 0})})
+    assert index.load(cfg) is None
+    write(ws / "docs", {index.FILENAME: index.dumps({"version": index.SCHEMA, "options": {}})})
+    assert index.load(cfg) is None
+    write(ws / "docs", {index.FILENAME: index.dumps({**doc, "version": 0})})
+    assert impact.run(cfg, [str(ws / "modules" / "glue.nix")], changed=False) == 0
+    assert "sets options of" not in capsys.readouterr().out
 
 
 def test_dumps_is_line_oriented():

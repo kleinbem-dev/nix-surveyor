@@ -204,6 +204,24 @@ def dumps(value: Any, depth: int = 0) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def load(cfg: Config) -> dict[str, Any] | None:
+    """The written index, or None when there is none this version reads: a
+    missing, broken or cut-down file must not stop a reader that has a
+    fallback."""
+    try:
+        doc = json.loads(cfg.output(FILENAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    shape = {"namespaces": list, "hosts": list, "files": dict, "options": dict}
+    if (
+        isinstance(doc, dict)
+        and doc.get("version") == SCHEMA
+        and all(isinstance(doc.get(key), kind) for key, kind in shape.items())
+    ):
+        return doc
+    return None
+
+
 def collect(cfg: Config) -> Survey | None:
     """Evaluate every host. None, with the reasons on stderr, when that fails
     or finds no options: nothing may be written from a partial survey."""
