@@ -66,6 +66,10 @@ Limits of `index`:
   submodule are not attributed to a file.
 - A top-level definition whose value fails to evaluate fails its host. As with
   `revdeps`, one failed host leaves the old file in place.
+- Inside a submodule only booleans are read. If one of them fails to evaluate,
+  the host is read again without them, with a warning, and is listed under
+  `unread_values`: `true_on` then lacks it for options inside submodules.
+- Options declared only in a `revdeps.skip_inputs` input are left out.
 
 It assumes the "switchboard" layout: modules declare options under one
 namespace (`my.*` by default), hosts and users opt in by setting them.

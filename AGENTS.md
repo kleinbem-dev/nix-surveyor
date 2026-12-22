@@ -11,7 +11,7 @@ README describes the commands and `nix-surveyor.toml`.
 | `src/nix_surveyor/parse.py` | Text-level Nix parser: declarations, set option paths, imports. No paths, no config. |
 | `src/nix_surveyor/config.py` | `nix-surveyor.toml` loading and path labels (`<name>/…`, sibling resolution, jj `.ws` layout). |
 | `src/nix_surveyor/{options_index,imports_index,revdeps,index,impact,lint}.py` | One command each. |
-| `src/nix_surveyor/index.nix` | What `index` applies to each evaluated host. Never forces a value inside a submodule: disabled entries hold ones that don't evaluate. |
+| `src/nix_surveyor/index.nix` | What `index` applies to each evaluated host. Inside a submodule it forces booleans only: disabled entries hold values that don't evaluate. |
 | `tests/` | pytest; `test_commands.py` builds a small fleet in `tmp_path`, `test_index.py` evaluates `index.nix` with `nix-instantiate`. |
 | `package.nix` | buildPythonPackage; the build runs the tests. |
 

@@ -105,6 +105,12 @@ MODULES = {
       lib.types.submodule { options.root = lib.mkOption { type = lib.types.str; }; }
     );
   };
+  options.my.pre = lib.mkOption {
+    default = { level = 3; };
+    type = lib.types.submodule {
+      options.level = lib.mkOption { type = lib.types.int; default = 0; };
+    };
+  };
   options.my.box = lib.mkOption {
     default = { };
     type = lib.types.submoduleWith {
@@ -167,16 +173,19 @@ def nixpkgs_lib() -> str:
     return found.stdout.strip() + "/lib"
 
 
-@pytest.fixture(scope="module")
-def survey(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
-    """`index.nix` applied to a small evaluated configuration."""
+def evaluate(
+    tmp: Path,
+    modules: dict[str, str],
+    namespaces: tuple[str, ...],
+    submodule_values: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """`index.nix` applied to `modules` evaluated with nixpkgs' `lib`."""
     lib = nixpkgs_lib()
-    tmp = tmp_path_factory.mktemp("index")
     root = tmp / "cfg"
-    write(root, MODULES)
+    write(root, modules)
     expr = (
         f"let lib = import {lib}; in "
-        f"{index.apply_expr(('my.web', 'my', 'modules', 'absent.x'))} "
+        f"{index.apply_expr(namespaces, submodule_values)} "
         f"(lib.evalModules {{ modules = [ {root}/host.nix ]; }})"
     )
     # A private store and state dir: the build sandbox has no /nix/var.
@@ -196,18 +205,19 @@ def survey(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         env=env,
         check=False,
     )
+    # File names relative to the fixture root.
+    return subprocess.CompletedProcess(
+        res.args, res.returncode, res.stdout.replace(f"{root}/", ""), res.stderr
+    )
+
+
+@pytest.fixture(scope="module")
+def survey(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
+    res = evaluate(
+        tmp_path_factory.mktemp("index"), MODULES, ("my.web", "my", "modules", "absent.x")
+    )
     assert res.returncode == 0, res.stderr
-    out = json.loads(res.stdout)
-    strip = f"{root}/"
-    for s in (out["nixos"], *out["hm"].values()):
-        for f in s["files"]:
-            f["file"] = f["file"].removeprefix(strip)
-        for o in s["options"]:
-            o["declarations"] = [d.removeprefix(strip) for d in o["declarations"]]
-            o["files"] = o["files"] and [f.removeprefix(strip) for f in o["files"]]
-            for p in o["positions"]:
-                p["file"] = p["file"].removeprefix(strip)
-    return out
+    return json.loads(res.stdout)
 
 
 def by_path(options: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -247,6 +257,40 @@ def test_expr_submodule_with_config_key(survey: dict[str, Any]):
     opts = by_path(survey["nixos"]["options"])
     assert opts["my.box.size"]["files"] == ["host.nix"]
     assert opts["my.box.label"]["files"] == ["extra.nix"]
+
+
+def test_expr_submodule_default_is_no_setter(survey: dict[str, Any]):
+    opts = by_path(survey["nixos"]["options"])
+    assert opts["my.pre"]["files"] == []
+    assert opts["my.pre.level"]["files"] == []
+
+
+def test_expr_namespace_inside_a_submodule(tmp_path: Path):
+    res = evaluate(tmp_path, MODULES, ("my.apps.runner", "my.apps.nope", "my.web.enable.x"))
+    assert res.returncode == 0, res.stderr
+    opts = by_path(json.loads(res.stdout)["nixos"]["options"])
+    assert set(opts) == {"my.apps.runner.enable", "my.apps.runner.tokenFile"}
+    assert opts["my.apps.runner.enable"]["files"] == ["host.nix"]
+
+
+def test_expr_boolean_that_does_not_evaluate(tmp_path: Path):
+    """It fails the evaluation, uncatchably; without submodule values the
+    host is indexed all the same."""
+    broken = {
+        **MODULES,
+        "host.nix": MODULES["host.nix"].replace("enable = false;", "enable = config.nope.missing;"),
+    }
+    assert broken != MODULES
+    res = evaluate(tmp_path, broken, ("my",))
+    assert res.returncode != 0
+    assert "attribute 'nope' missing" in res.stderr
+    res = evaluate(tmp_path, broken, ("my",), submodule_values=False)
+    assert res.returncode == 0, res.stderr
+    opts = by_path(json.loads(res.stdout)["nixos"]["options"])
+    assert opts["my.apps.runner.enable"]["files"] == ["host.nix"]
+    assert opts["my.apps.runner.enable"]["value"] is None
+    assert opts["my.apps.cache.enable"]["value"] is None
+    assert opts["my.web.enable"]["value"] is True
 
 
 def test_expr_element_options_are_declared_only(survey: dict[str, Any]):
@@ -321,6 +365,11 @@ def results() -> dict[str, Any]:
                         files=["<unknown-file>", f"{P}/flake.nix, via option flake.nixosModules.c"],
                     ),
                     option("my.sites.<name>.root", type="str", files=None),
+                    option(
+                        "my.vault.enable",
+                        positions=[{"file": "/nix/store/ddd-source/s.nix", "line": 1}],
+                        value=True,
+                    ),
                 ],
             },
             "hm": {"ann": {"files": [node(f"{A}/users/ann/home.nix")], "options": []}},
@@ -375,6 +424,9 @@ def test_build_merges_hosts(ws: Path):
     assert out["options"]["my.sites.<name>.root"]["set_by"] is None
     assert "true_on" not in out["options"]["my.sites.<name>.root"]
     assert 'my.odd."a.b"' in out["options"]
+    # Declared by a skipped input: not indexed at all.
+    assert "my.vault.enable" not in out["options"]
+    assert out["unread_values"] == []
     assert list(out["options"]) == sorted(out["options"])
 
 
@@ -410,7 +462,7 @@ def test_cli_index_writes_file(ws: Path, monkeypatch: pytest.MonkeyPatch, capsys
     data = json.loads(out.read_text())
     assert data["options"]["my.web.enable"]["true_on"] == ["alpha"]
     assert "presets/cache.nix" in data["files"]
-    assert seen[0].endswith('[ [ "my" ] ]')
+    assert seen[0].endswith('{ namespaces = [ [ "my" ] ]; submoduleValues = true; }')
     assert "2 hosts, 4 options" in capsys.readouterr().out
 
     # Deterministic: a second run writes the same bytes.
@@ -443,6 +495,34 @@ def test_cli_index_keeps_old_file_when_a_host_fails(
     assert "refusing to overwrite" in err
 
 
+def test_cli_index_retries_without_submodule_values(
+    ws: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    hosts = results()
+    seen: list[str] = []
+
+    def fake(self: revdeps.Nix, args: list[str], timeout: int = 600) -> Any:
+        if args[:2] == ["flake", "archive"]:
+            return {"path": A, "inputs": {"presets": {"path": P, "inputs": {}}}}
+        if args[2] == ".#nixosConfigurations":
+            return sorted(hosts)
+        host = args[2].rsplit(".", 1)[1]
+        seen.append(f"{host}:{'submoduleValues = true' in args[-1]}")
+        if host == "beta" and "submoduleValues = true" in args[-1]:
+            raise RuntimeError("error: attribute 'x' missing")
+        return hosts[host]
+
+    monkeypatch.setattr(revdeps.Nix, "json", fake)
+    assert main(["-C", str(ws), "index"]) == 0
+    assert sorted(seen) == ["alpha:True", "beta:False", "beta:True"]
+    data = json.loads((ws / "docs" / index.FILENAME).read_text())
+    assert data["unread_values"] == ["beta"]
+    assert data["hosts"] == ["alpha", "beta"]
+    err = capsys.readouterr().err
+    assert "beta: error: attribute 'x' missing" in err
+    assert "without booleans inside submodules" in err
+
+
 def test_cli_index_refuses_without_options(ws: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     empty = {"nixos": {"files": [node(f"{A}/modules/web.nix")], "options": []}, "hm": {}}
     fake_nix(monkeypatch, {"alpha": empty})
@@ -451,17 +531,23 @@ def test_cli_index_refuses_without_options(ws: Path, monkeypatch: pytest.MonkeyP
     assert "No my.* options evaluated" in capsys.readouterr().err
 
 
-def test_index_namespaces_config(ws: Path):
+def test_index_namespaces_config(ws: Path, capsys):
     cfg_file = ws / "nix-surveyor.toml"
     assert load(cfg_file).index_namespaces == ("my",)
     base = cfg_file.read_text()
     cfg_file.write_text(base + '\n[lint]\nfirst_party = ["my", "modules"]\n')
     assert load(cfg_file).index_namespaces == ("my", "modules")
-    cfg_file.write_text(base + '\n[index]\nnamespaces = ["cfg"]\n')
-    assert load(cfg_file).index_namespaces == ("cfg",)
-    cfg_file.write_text(base + '\n[index]\nnamespaces = ["a b"]\n')
-    with pytest.raises(ConfigError):
+    cfg_file.write_text(base + '\n[index]\nnamespaces = ["cfg.sub"]\n')
+    assert load(cfg_file).index_namespaces == ("cfg.sub",)
+    cfg_file.write_text("index = 1\n" + base)
+    with pytest.raises(ConfigError, match="index: expected a table"):
         load(cfg_file)
+
+    # Not an attribute path: only `index` minds, the other commands still load.
+    cfg_file.write_text(base + '\n[lint]\nfirst_party = ["a b"]\n')
+    assert load(cfg_file).first_party == {"a b"}
+    assert main(["-C", str(ws), "index"]) == 2
+    assert "not an attribute path: a b" in capsys.readouterr().err
 
 
 def test_nix_error_is_the_message_not_the_excerpt(ws: Path, monkeypatch: pytest.MonkeyPatch):

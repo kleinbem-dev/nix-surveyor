@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
 from pathlib import Path
 
@@ -20,7 +21,8 @@ def header(cfg: Config, doc: str) -> list[str]:
 def write_doc(cfg: Config, out: Path, text: str) -> bool:
     """Write through a temporary file and rename, so a failed write (disk
     full, read-only file) keeps the old document."""
-    tmp = out.with_name(f".{out.name}.tmp")
+    # Per process: two runs at once must not rename each other's file.
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(text, encoding="utf-8")

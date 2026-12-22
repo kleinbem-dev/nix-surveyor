@@ -4,6 +4,7 @@ pure helpers only."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -338,7 +339,7 @@ def test_revdeps_owns_nested_inputs(ws: Path):
 
 def test_write_doc_failure_with_unremovable_temp(ws: Path):
     cfg = load(ws / "nix-surveyor.toml")
-    (ws / "docs" / ".OPTIONS.md.tmp").mkdir(parents=True)
+    (ws / "docs" / f".OPTIONS.md.{os.getpid()}.tmp").mkdir(parents=True)
     assert not render.write_doc(cfg, ws / "docs" / "OPTIONS.md", "x\n")
     assert main(["-C", str(ws), "docs", "options", "imports"]) == 1
     assert (ws / "docs" / "IMPORTS.md").is_file()

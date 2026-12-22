@@ -13,7 +13,8 @@ Limits:
 - Options of `attrsOf`/`listOf` submodule elements (`<name>`, `*`) are listed
   with their declaration only: `set_by` is null.
 - A top-level definition whose value doesn't evaluate fails that host, and
-  with it the run.
+  with it the run. Inside a submodule only booleans are read; when one of
+  them doesn't evaluate, the host is indexed without them (`unread_values`).
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import functools
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
@@ -37,13 +38,21 @@ SCHEMA = 1
 EXPR = resources.files("nix_surveyor").joinpath("index.nix").read_text(encoding="utf-8")
 UNKNOWN_FILE = "<unknown-file>"
 
-_PLAIN = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*|<name>|\*")
+_NAME = r"[A-Za-z_][A-Za-z0-9_'-]*"
+_PLAIN = re.compile(rf"{_NAME}|<name>|\*")
+_NAMESPACE = re.compile(rf"{_NAME}(\.{_NAME})*")
 
 
-def apply_expr(namespaces: tuple[str, ...]) -> str:
-    """`index.nix` with its first argument filled in, for `nix eval --apply`."""
+def apply_expr(namespaces: tuple[str, ...], submodule_values: bool = True) -> str:
+    """`index.nix` with its settings filled in, for `nix eval --apply`.
+    ValueError for a namespace that isn't an attribute path."""
+    if bad := [ns for ns in namespaces if not _NAMESPACE.fullmatch(ns)]:
+        raise ValueError(f"index.namespaces: not an attribute path: {', '.join(bad)}")
     paths = (" ".join(json.dumps(part) for part in ns.split(".")) for ns in namespaces)
-    return f"({EXPR}) [ {' '.join(f'[ {p} ]' for p in paths)} ]"
+    return (
+        f"({EXPR}) {{ namespaces = [ {' '.join(f'[ {p} ]' for p in paths)} ]; "
+        f"submoduleValues = {'true' if submodule_values else 'false'}; }}"
+    )
 
 
 def show_path(loc: list[str]) -> str:
@@ -94,8 +103,10 @@ def build(
     results: dict[str, Any],
     roots: dict[str, str],
     owned: set[str],
+    unread: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """The index from every host's `index.nix` result."""
+    """The index from every host's `index.nix` result. `unread`: hosts
+    evaluated without the booleans inside submodules."""
     label = labeller(cfg, roots)
     users: set[str] = set()
     inputs: dict[str, set[str]] = {}
@@ -122,11 +133,13 @@ def build(
                     )
                     entry["disabled_by" if node["disabled"] else "loaded_by"].add(consumer)
             for o in survey["options"]:
+                declared = [(label(pos["file"]), pos["line"] or 0) for pos in o["positions"]]
+                # Declared only by skipped inputs: those are never indexed.
+                if declared and not any(f for f, _ in declared):
+                    continue
                 opt = options.setdefault(show_path(o["loc"]), Option())
                 opt.types.add(o["type"])
-                for pos in o["positions"]:
-                    if f := label(pos["file"]):
-                        opt.declared.add((f, pos["line"] or 0))
+                opt.declared.update((f, line) for f, line in declared if f)
                 for module in o["declarations"]:
                     if (f := label(module)) and f != UNKNOWN_FILE:
                         opt.modules.add(f)
@@ -144,6 +157,7 @@ def build(
         "namespaces": sorted(cfg.index_namespaces),
         "hosts": sorted(hosts),
         "users": sorted(users),
+        "unread_values": sorted(unread),
         "inputs": {k: sorted(v) for k, v in sorted(inputs.items())},
         "files": {
             k: {"loaded_by": sorted(v["loaded_by"]), "disabled_by": sorted(v["disabled_by"])}
@@ -167,6 +181,11 @@ def dumps(value: Any, depth: int = 0) -> str:
 
 
 def run(cfg: Config, output: str | None = None) -> int:
+    try:
+        apply_expr(cfg.index_namespaces)
+    except ValueError as e:
+        print(f"nix-surveyor: {e}", file=sys.stderr)
+        return 2
     nix = Nix(cfg)
     try:
         hosts, roots, owned = discover(nix, cfg)
@@ -175,6 +194,19 @@ def run(cfg: Config, output: str | None = None) -> int:
         return 1
 
     results = eval_hosts(nix, hosts, apply_expr(cfg.index_namespaces))
+    # tryEval can't catch a missing attribute, so a boolean inside a submodule
+    # that doesn't evaluate takes its host down. Such a host is read again
+    # without them.
+    broken = {h: str(r) for h, r in results.items() if isinstance(r, Exception)}
+    retried = eval_hosts(nix, sorted(broken), apply_expr(cfg.index_namespaces, False))
+    results.update(retried)
+    unread = {h for h, r in retried.items() if not isinstance(r, Exception)}
+    for host in sorted(unread):
+        print(
+            f"⚠️  index: {host}: {broken[host]} — indexed without booleans inside submodules",
+            file=sys.stderr,
+        )
+
     failed = {h: str(r) for h, r in results.items() if isinstance(r, Exception)}
     # A partial index would read as "nothing else sets this"; keep the old one.
     if failed:
@@ -183,7 +215,7 @@ def run(cfg: Config, output: str | None = None) -> int:
         print(f"Some hosts failed to evaluate — refusing to overwrite {FILENAME}", file=sys.stderr)
         return 1
 
-    index = build(cfg, hosts, results, roots, owned)
+    index = build(cfg, hosts, results, roots, owned, unread)
     if not index["options"]:
         names = ", ".join(f"{ns}.*" for ns in index["namespaces"])
         print(f"No {names} options evaluated — refusing to overwrite {FILENAME}", file=sys.stderr)

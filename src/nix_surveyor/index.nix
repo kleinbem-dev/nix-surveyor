@@ -1,8 +1,10 @@
-# Applied to one evaluated NixOS configuration, with the option namespaces to
-# index as first argument (attribute paths, `[ [ "my" ] ]`): the module files
-# it loaded and every option under those namespaces, for the system and for
-# each home-manager user.
-namespaces: c:
+# Applied to one evaluated NixOS configuration, after its settings: the module
+# files it loaded and every option under `namespaces` (attribute paths,
+# `[ [ "my" ] ]`), for the system and for each home-manager user.
+# `submoduleValues = false` leaves booleans inside submodules unread, for a
+# host where one of them doesn't evaluate.
+{ namespaces, submoduleValues }:
+c:
 let
   inherit (builtins)
     attrValues
@@ -46,10 +48,10 @@ let
       in
       if r.success then r.value else null;
 
-  dropOne =
-    x: l:
+  dropFirst =
+    pred: l:
     (builtins.foldl'
-      (a: e: if !a.done && e == x then a // { done = true; } else a // { out = a.out ++ [ e ]; })
+      (a: e: if !a.done && pred e then a // { done = true; } else a // { out = a.out ++ [ e ]; })
       {
         done = false;
         out = [ ];
@@ -59,12 +61,15 @@ let
 
   # While nothing overrides it, the module system lists the default as a
   # definition from the declaring file.
+  defaultOnly = v: (v.highestPrio or 0) == 1500 && v ? default && v.declarations or [ ] != [ ];
   setters =
+    v: if defaultOnly v then dropFirst (f: f == builtins.head v.declarations) v.files else v.files;
+  definitions =
     v:
-    if (v.highestPrio or 0) == 1500 && v ? default && v.declarations or [ ] != [ ] then
-      dropOne (builtins.head v.declarations) v.files
+    if defaultOnly v then
+      dropFirst (d: d.file == builtins.head v.declarations) v.definitionsWithLocations
     else
-      v.files;
+      v.definitionsWithLocations;
 
   # Element options of `attrsOf`/`listOf` submodules (`<name>`, `*`) and of
   # wrapped ones (`nullOr`). No element is evaluated, so who sets them is
@@ -163,7 +168,7 @@ let
             entry l o
             // {
               files = map (d: d.file) here;
-              value = value o;
+              value = if submoduleValues then value o else null;
             }
           )
         ]
@@ -188,7 +193,7 @@ let
       ]
       ++ (
         if isSub v then
-          raw loc (inner v v.definitionsWithLocations) v.valueMeta.configuration.options
+          raw loc (inner v (definitions v)) v.valueMeta.configuration.options
         else
           declared loc v.type
       )
@@ -197,17 +202,28 @@ let
     else
       [ ];
 
-  at = builtins.foldl' (v: n: if isAttrs v && v ? ${n} then v.${n} else null);
+  # The options under a namespace. One that points inside a submodule option
+  # is walked from that option, which is where its definitions are.
+  under =
+    ns: tree:
+    let
+      n = builtins.length ns;
+      go =
+        loc: rest: v:
+        if rest == [ ] || isOpt v then
+          walk loc v
+        else if isAttrs v && v ? ${builtins.head rest} then
+          go (loc ++ [ (builtins.head rest) ]) (builtins.tail rest) v.${builtins.head rest}
+        else
+          [ ];
+    in
+    builtins.filter (
+      o: builtins.length o.loc >= n && builtins.genList (builtins.elemAt o.loc) n == ns
+    ) (go [ ] ns tree);
 
   survey = cfg: {
     files = concatMap flat cfg.graph;
-    options = concatMap (
-      ns:
-      let
-        v = at cfg.options ns;
-      in
-      if v == null then [ ] else walk ns v
-    ) namespaces;
+    options = concatMap (ns: under ns cfg.options) namespaces;
   };
 in
 {
