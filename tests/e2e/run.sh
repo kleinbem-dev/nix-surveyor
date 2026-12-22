@@ -3,6 +3,7 @@
 # checkout of a small fleet, with the real `nix`. The unit tests fake every
 # nix call, so only this notices when one stops working on some Nix.
 # Needs the network once, for the fleet's nixpkgs (the revision this repo locks).
+# shellcheck disable=SC2016 # the backticks below are Markdown, matched literally
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"

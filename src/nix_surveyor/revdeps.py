@@ -59,6 +59,7 @@ class Nix:
             # Determinate Nix's lazy trees give every call its own placeholder
             # store paths, so files from one couldn't be matched with inputs
             # from another. Upstream Nix only warns about the unknown setting.
+            # no-link: lazy trees work as designed, nothing to fix upstream.
             ["nix", *args, *self.overrides, "--option", "lazy-trees", "false", "--json"],
             cwd=self.cfg.root,
             capture_output=True,
@@ -80,7 +81,8 @@ _BASE32 = "0123456789abcdfghijklmnpqrsvwxyz"
 def store_path(nar_hash: str, name: str = "source") -> str:
     """Where Nix keeps a fetched tree with this NAR hash (`sha256-<base64>`).
     Computed here because `nix flake archive --dry-run`, which would print
-    it, fails on a git checkout under Determinate Nix."""
+    it, fails on a git checkout under Determinate Nix
+    (tracking: kleinbem-dev/nix-surveyor#15)."""
     algo, _, digest = nar_hash.partition("-")
     inner = f"source:{algo}:{base64.b64decode(digest).hex()}:/nix/store:{name}"
     folded = bytearray(20)
