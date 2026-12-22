@@ -31,6 +31,15 @@ expect() {
   }
 }
 
+# DIAG (temporary)
+nix --version
+nix flake metadata --json | python3 -c 'import json,sys; m=json.load(sys.stdin); print("META", {k: v for k, v in m.items() if k != "locks"}); print("LOCKNODE", m["locks"]["nodes"]["nixpkgs"])'
+echo "GETFLAKE $(nix eval --impure --raw --expr '(builtins.getFlake (toString ./.)).outPath')"
+nix eval --impure --json .#nixosConfigurations.alpha --apply 'c: builtins.filter (f: builtins.match ".*(web|alpha|flake).*" f != null) (map (n: n.file) c.graph)'
+echo
+nix eval --impure --json .#nixosConfigurations.alpha --apply 'c: builtins.head (builtins.filter (f: builtins.match ".*nixos/modules.*" f != null) (builtins.concatMap (n: map (i: i.file) n.imports) c.graph))'
+echo
+
 surveyor docs
 expect docs/OPTIONS.md '### `my.web`'
 expect docs/OPTIONS.md '- **Declared:** `fleet/modules/web.nix:4`'
