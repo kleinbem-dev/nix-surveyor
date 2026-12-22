@@ -173,14 +173,19 @@ def evaluated_writes(index: dict[str, Any], label: str, declared: set[str]) -> l
     )
 
 
-def unindexed(index: dict[str, Any], decl: Declaration) -> list[str] | None:
-    """What of a scanned declaration the index lacks: sub-option names, [] for
-    all of it, None when the index has everything."""
-    known = {
+def known_paths(index: dict[str, Any]) -> set[str]:
+    """Every indexed option path and every attribute set above one."""
+    return {
         show_path(loc[:n])
         for loc in map(split_path, index["options"])
         for n in range(1, len(loc) + 1)
     }
+
+
+def unindexed(known: set[str], decl: Declaration) -> list[str] | None:
+    """What of a scanned declaration the index lacks: sub-option names, [] for
+    all of it, None when the index has everything. The scan only reports plain
+    attribute names, so they compare as written."""
     if not decl.sub_options:
         return None if decl.namespace in known else []
     missing = [s for s in decl.sub_options if f"{decl.namespace}.{s}" not in known]
@@ -216,10 +221,11 @@ def report_for_path(cfg: Config, path: Path, index: dict[str, Any] | None = None
         # What the scan finds and the index lacks (new since it was written),
         # marked as such; without an index, all of it.
         decls: dict[str, tuple[Declaration, str]] = {}
+        known = known_paths(index) if index is not None else set()
         for d in declarations_in_file(path, cfg.namespace):
             if index is None:
                 decls[d.namespace] = (d, "")
-            elif (missing := unindexed(index, d)) is not None:
+            elif (missing := unindexed(known, d)) is not None:
                 what = ", ".join(f"`{m}`" for m in missing)
                 decls[d.namespace] = (
                     d,
