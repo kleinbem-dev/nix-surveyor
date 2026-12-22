@@ -20,10 +20,13 @@ import sys
 from collections import defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .config import Config
 from .render import header, write_doc
+
+if TYPE_CHECKING:
+    from .index import Survey
 
 # Flattens a module graph to the files it loaded; anonymous modules share
 # their file. A disabled module's imports aren't loaded through it, so the walk
@@ -158,13 +161,17 @@ def eval_hosts(nix: Nix, hosts: list[str], apply: str) -> dict[str, Any]:
 DISCOVER_ERRORS = (RuntimeError, subprocess.SubprocessError, OSError, ValueError)
 
 
-def run(cfg: Config) -> int:
+def gather(
+    cfg: Config,
+) -> tuple[list[str], dict[Loc, set[str]], dict[Loc, set[str]], set[str]] | None:
+    """Hosts, loaded and disabled files with their consumers, owned labels.
+    None, with the reasons on stderr, when a host fails to evaluate."""
     nix = Nix(cfg)
     try:
         hosts, roots, owned = discover(nix, cfg)
     except DISCOVER_ERRORS as e:
         print(f"❌ revdeps: {e}", file=sys.stderr)
-        return 1
+        return None
 
     files: dict[Loc, set[str]] = defaultdict(set)
     disabled: dict[Loc, set[str]] = defaultdict(set)
@@ -182,12 +189,25 @@ def run(cfg: Config) -> int:
                     continue
                 (disabled if node["disabled"] else files)[loc].add(consumer)
 
-    # A partial index would read as "nothing else loads this"; keep the old one.
-    if failed:
-        for host, msg in sorted(failed.items()):
-            print(f"❌ revdeps: {host}: {msg}", file=sys.stderr)
-        print("Some hosts failed to evaluate — refusing to overwrite REVDEPS.md", file=sys.stderr)
-        return 1
+    for host, msg in sorted(failed.items()):
+        print(f"❌ revdeps: {host}: {msg}", file=sys.stderr)
+    return None if failed else (hosts, files, disabled, owned)
+
+
+def run(cfg: Config, survey: Survey | None = None) -> int:
+    """From `survey` when the caller evaluated one, else from the module
+    graphs alone, which also works where the option walk fails."""
+    if survey is not None:
+        hosts, files, disabled, owned = survey.hosts, survey.files, survey.disabled, survey.owned
+    else:
+        found = gather(cfg)
+        # A partial index would read as "nothing else loads this"; keep the old one.
+        if found is None:
+            print(
+                "Some hosts failed to evaluate — refusing to overwrite REVDEPS.md", file=sys.stderr
+            )
+            return 1
+        hosts, files, disabled, owned = found
     if not files:
         print("No module graphs evaluated — refusing to overwrite REVDEPS.md", file=sys.stderr)
         return 1

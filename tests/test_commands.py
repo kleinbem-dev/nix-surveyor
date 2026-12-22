@@ -1,6 +1,6 @@
 """The commands against a small workspace: a config repo plus a sibling
-presets checkout. revdeps needs a real flake evaluation and is covered by its
-pure helpers only."""
+presets checkout. What needs an evaluation (OPTIONS.md, REVDEPS.md, the index)
+is covered here by its pure helpers and in test_index.py."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from nix_surveyor import impact, imports_index, lint, options_index, render, revdeps
+from nix_surveyor import impact, imports_index, lint, render, revdeps
 from nix_surveyor.cli import main
 from nix_surveyor.config import ConfigError, find_config, load
 
@@ -120,20 +120,6 @@ def test_bad_config(tmp_path: Path):
         load(tmp_path / "nix-surveyor.toml")
 
 
-def test_options_index(ws: Path):
-    text = options_index.render(load(ws / "nix-surveyor.toml"))
-    assert text is not None
-    assert "# `my.*` Options Index" in text
-    assert "> Regenerate with `just docs`." in text
-    assert "- **Declared:** `fleet-config/modules/web.nix:2`" in text
-    assert "- **Sub-options:** `enable`, `port`" in text
-    assert "- **Configured in:** `host:alpha`" in text
-    # base defaults to on: active where loaded, beta's `false` is an override.
-    assert "- **Default-enabled.** Active on: `host:alpha`" in text
-    assert "- **Explicit overrides:** `host:beta`" in text
-    assert "### `my.cache`" in text
-
-
 def test_imports_index(ws: Path):
     text = imports_index.render(load(ws / "nix-surveyor.toml"))
     assert text is not None
@@ -169,9 +155,8 @@ def test_impact_classify_and_report(ws: Path):
 
 
 def test_cli_docs_writes_static_documents(ws: Path):
-    assert main(["-C", str(ws), "docs", "options", "imports"]) == 0
-    assert (ws / "docs" / "OPTIONS.md").is_file()
-    assert (ws / "docs" / "IMPORTS.md").is_file()
+    assert main(["-C", str(ws), "docs", "imports"]) == 0
+    assert sorted(p.name for p in (ws / "docs").iterdir()) == ["IMPORTS.md"]
 
 
 def test_cli_rejects_unknown_document(ws: Path):
@@ -267,44 +252,6 @@ def test_imports_index_refuses_when_nothing_found(ws: Path):
     assert imports_index.render(load(ws / "nix-surveyor.toml")) is None
 
 
-def test_cli_docs_continues_after_write_failure(ws: Path):
-    (ws / "docs" / "OPTIONS.md").mkdir(parents=True)  # can't be replaced by a file
-    assert main(["-C", str(ws), "docs", "options", "imports"]) == 1
-    assert (ws / "docs" / "IMPORTS.md").is_file()
-    assert sorted(p.name for p in (ws / "docs").iterdir()) == ["IMPORTS.md", "OPTIONS.md"]
-
-
-def test_options_index_follows_directory_imports(ws: Path):
-    write(
-        ws,
-        {
-            "hosts/gamma/default.nix": '{ imports = [ ./common "${self}/modules/shared" ]; }\n',
-            "hosts/gamma/common/default.nix": "{ }\n",
-            "modules/shared/default.nix": "{ }\n",
-        },
-    )
-    loaded = options_index.module_to_hosts(load(ws / "nix-surveyor.toml"))
-    assert loaded[ws / "hosts" / "gamma" / "common" / "default.nix"] == {"gamma"}
-    assert loaded[ws / "modules" / "shared" / "default.nix"] == {"gamma"}
-
-
-def test_options_index_dotted_namespace_and_ties(tmp_path: Path):
-    root = tmp_path / "flake"
-    write(
-        root,
-        {
-            "nix-surveyor.toml": 'namespace = "services.acme"\nmodule_dirs = ["modules"]\n',
-            # Two files extending one namespace: listed by file, whatever rglob yields.
-            "modules/b.nix": "{\n  options.services.acme.web = { port = 1; };\n}\n",
-            "modules/a.nix": "{\n  options.services.acme.web = { enable = 1; };\n}\n",
-        },
-    )
-    text = options_index.render(load(root / "nix-surveyor.toml"))
-    assert text is not None
-    assert "\n## `services.acme.web`\n" in text
-    assert text.index("flake/modules/a.nix") < text.index("flake/modules/b.nix")
-
-
 def test_revdeps_owns_nested_inputs(ws: Path):
     cfg = load(ws / "nix-surveyor.toml")
     tree = {
@@ -341,18 +288,3 @@ def test_write_doc_failure_with_unremovable_temp(ws: Path):
     cfg = load(ws / "nix-surveyor.toml")
     (ws / "docs" / f".OPTIONS.md.{os.getpid()}.tmp").mkdir(parents=True)
     assert not render.write_doc(cfg, ws / "docs" / "OPTIONS.md", "x\n")
-    assert main(["-C", str(ws), "docs", "options", "imports"]) == 1
-    assert (ws / "docs" / "IMPORTS.md").is_file()
-
-
-def test_options_index_follows_extensionless_module_files(ws: Path):
-    write(
-        ws,
-        {
-            "hosts/gamma/default.nix": '{ imports = [ "${self}/modules/bridge" ]; }\n',
-            "modules/bridge": "{ imports = [ ./deep.nix ]; }\n",
-            "modules/deep.nix": "{ }\n",
-        },
-    )
-    loaded = options_index.module_to_hosts(load(ws / "nix-surveyor.toml"))
-    assert loaded[ws / "modules" / "deep.nix"] == {"gamma"}

@@ -31,7 +31,7 @@ from typing import Any
 
 from .config import Config
 from .render import write_doc
-from .revdeps import DISCOVER_ERRORS, Nix, discover, eval_hosts, locate
+from .revdeps import DISCOVER_ERRORS, Loc, Nix, discover, eval_hosts, locate
 
 FILENAME = "surveyor-index.json"
 SCHEMA = 1
@@ -41,6 +41,7 @@ UNKNOWN_FILE = "<unknown-file>"
 _NAME = r"[A-Za-z_][A-Za-z0-9_'-]*"
 _PLAIN = re.compile(rf"{_NAME}|<name>|\*")
 _NAMESPACE = re.compile(rf"{_NAME}(\.{_NAME})*")
+_PART = re.compile(r'"(?:[^"\\]|\\.)*"|[^.]+')
 
 
 def apply_expr(namespaces: tuple[str, ...], submodule_values: bool = True) -> str:
@@ -58,6 +59,24 @@ def apply_expr(namespaces: tuple[str, ...], submodule_values: bool = True) -> st
 def show_path(loc: list[str]) -> str:
     """`my.apps."foo.bar".enable`: parts that aren't identifiers are quoted."""
     return ".".join(p if _PLAIN.fullmatch(p) else json.dumps(p) for p in loc)
+
+
+def split_path(path: str) -> list[str]:
+    """show_path() undone."""
+    return [json.loads(p) if p.startswith('"') else p for p in _PART.findall(path)]
+
+
+@dataclass
+class Survey:
+    """One evaluation of every host: what `docs` and `index` render from."""
+
+    hosts: list[str]
+    owned: set[str]
+    # Every input, by file; `document` keeps the owned ones.
+    files: dict[Loc, set[str]]
+    disabled: dict[Loc, set[str]]
+    # What surveyor-index.json holds.
+    document: dict[str, Any]
 
 
 @dataclass
@@ -78,7 +97,9 @@ class Option:
             if self.set_by is None
             else {f: sorted(c) for f, c in sorted(self.set_by.items())},
         }
-        if "bool" in self.types:
+        # Not for an element option: it was never evaluated, so an empty list
+        # would read as "off everywhere".
+        if "bool" in self.types and self.set_by is not None:
             out["true_on"] = sorted(self.true_on)
         return out
 
@@ -104,13 +125,13 @@ def build(
     roots: dict[str, str],
     owned: set[str],
     unread: Iterable[str] = (),
-) -> dict[str, Any]:
-    """The index from every host's `index.nix` result. `unread`: hosts
+) -> Survey:
+    """The survey from every host's `index.nix` result. `unread`: hosts
     evaluated without the booleans inside submodules."""
     label = labeller(cfg, roots)
     users: set[str] = set()
-    inputs: dict[str, set[str]] = {}
-    files: dict[str, dict[str, set[str]]] = {}
+    files: dict[Loc, set[str]] = {}
+    disabled: dict[Loc, set[str]] = {}
     options: dict[str, Option] = {}
 
     for host in hosts:
@@ -122,16 +143,8 @@ def build(
         for consumer, survey in surveys:
             for node in survey["files"]:
                 loc = locate(cfg, node["file"], roots)
-                if loc is None:
-                    continue
-                if not node["disabled"]:
-                    inputs.setdefault(loc[0], set()).add(consumer)
-                # Other people's inputs are indexed as a whole, as in REVDEPS.md.
-                if loc[0] in owned:
-                    entry = files.setdefault(
-                        "/".join(loc), {"loaded_by": set(), "disabled_by": set()}
-                    )
-                    entry["disabled_by" if node["disabled"] else "loaded_by"].add(consumer)
+                if loc is not None:
+                    (disabled if node["disabled"] else files).setdefault(loc, set()).add(consumer)
             for o in survey["options"]:
                 declared = [(label(pos["file"]), pos["line"] or 0) for pos in o["positions"]]
                 # Declared only by skipped inputs: those are never indexed.
@@ -152,7 +165,17 @@ def build(
                 if o["value"] is True:
                     opt.true_on.add(consumer)
 
-    return {
+    inputs: dict[str, set[str]] = {}
+    for (name, _), consumers in files.items():
+        inputs.setdefault(name, set()).update(consumers)
+    # Other people's inputs are indexed as a whole, as in REVDEPS.md. Merged
+    # by key: a nested input's file can spell the same `<input>/<path>`.
+    owned_files: dict[str, tuple[set[str], set[str]]] = {}
+    for which, by_loc in enumerate((files, disabled)):
+        for loc, consumers in by_loc.items():
+            if loc[0] in owned:
+                owned_files.setdefault("/".join(loc), (set(), set()))[which].update(consumers)
+    document = {
         "version": SCHEMA,
         "namespaces": sorted(cfg.index_namespaces),
         "hosts": sorted(hosts),
@@ -160,11 +183,12 @@ def build(
         "unread_values": sorted(unread),
         "inputs": {k: sorted(v) for k, v in sorted(inputs.items())},
         "files": {
-            k: {"loaded_by": sorted(v["loaded_by"]), "disabled_by": sorted(v["disabled_by"])}
-            for k, v in sorted(files.items())
+            k: {"loaded_by": sorted(v[0]), "disabled_by": sorted(v[1])}
+            for k, v in sorted(owned_files.items())
         },
         "options": {k: v.to_json() for k, v in sorted(options.items())},
     }
+    return Survey(sorted(hosts), owned, files, disabled, document)
 
 
 def dumps(value: Any, depth: int = 0) -> str:
@@ -180,20 +204,22 @@ def dumps(value: Any, depth: int = 0) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def run(cfg: Config, output: str | None = None) -> int:
+def collect(cfg: Config) -> Survey | None:
+    """Evaluate every host. None, with the reasons on stderr, when that fails
+    or finds no options: nothing may be written from a partial survey."""
     try:
-        apply_expr(cfg.index_namespaces)
+        apply = apply_expr(cfg.index_namespaces)
     except ValueError as e:
         print(f"nix-surveyor: {e}", file=sys.stderr)
-        return 2
+        return None
     nix = Nix(cfg)
     try:
         hosts, roots, owned = discover(nix, cfg)
     except DISCOVER_ERRORS as e:
         print(f"❌ index: {e}", file=sys.stderr)
-        return 1
+        return None
 
-    results = eval_hosts(nix, hosts, apply_expr(cfg.index_namespaces))
+    results = eval_hosts(nix, hosts, apply)
     # tryEval can't catch a missing attribute, so a boolean inside a submodule
     # that doesn't evaluate takes its host down. Such a host is read again
     # without them.
@@ -208,20 +234,26 @@ def run(cfg: Config, output: str | None = None) -> int:
         )
 
     failed = {h: str(r) for h, r in results.items() if isinstance(r, Exception)}
-    # A partial index would read as "nothing else sets this"; keep the old one.
+    # A partial index would read as "nothing else sets this".
     if failed:
         for host, msg in sorted(failed.items()):
             print(f"❌ index: {host}: {msg}", file=sys.stderr)
-        print(f"Some hosts failed to evaluate — refusing to overwrite {FILENAME}", file=sys.stderr)
-        return 1
+        return None
 
-    index = build(cfg, hosts, results, roots, owned, unread)
-    if not index["options"]:
-        names = ", ".join(f"{ns}.*" for ns in index["namespaces"])
-        print(f"No {names} options evaluated — refusing to overwrite {FILENAME}", file=sys.stderr)
-        return 1
+    survey = build(cfg, hosts, results, roots, owned, unread)
+    if not survey.document["options"]:
+        names = ", ".join(f"{ns}.*" for ns in survey.document["namespaces"])
+        print(f"❌ index: no {names} options evaluated", file=sys.stderr)
+        return None
+    return survey
 
-    text = dumps(index) + "\n"
+
+def write(cfg: Config, survey: Survey | None, output: str | None = None) -> int:
+    if survey is None:
+        print(f"Evaluation failed — refusing to overwrite {FILENAME}", file=sys.stderr)
+        return 1
+    doc = survey.document
+    text = dumps(doc) + "\n"
     if output == "-":
         sys.stdout.write(text)
         return 0
@@ -230,6 +262,15 @@ def run(cfg: Config, output: str | None = None) -> int:
         return 1
     print(
         f"✅ Wrote {cfg.relpath(out)} "
-        f"({len(hosts)} hosts, {len(index['options'])} options, {len(index['files'])} files)"
+        f"({len(doc['hosts'])} hosts, {len(doc['options'])} options, {len(doc['files'])} files)"
     )
     return 0
+
+
+def run(cfg: Config, output: str | None = None) -> int:
+    try:
+        apply_expr(cfg.index_namespaces)
+    except ValueError as e:
+        print(f"nix-surveyor: {e}", file=sys.stderr)
+        return 2
+    return write(cfg, collect(cfg), output)

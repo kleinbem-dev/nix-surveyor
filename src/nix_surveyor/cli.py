@@ -9,11 +9,9 @@ from pathlib import Path
 from . import __version__, impact, imports_index, index, lint, options_index, revdeps
 from .config import ConfigError, find_config, load
 
-DOCS = {
-    "options": options_index.run,
-    "imports": imports_index.run,
-    "revdeps": revdeps.run,
-}
+DOCS = ("options", "imports", "revdeps", "index")
+# These render from one shared evaluation of every host.
+EVALUATED = {"options", "index"}
 
 
 def parser() -> argparse.ArgumentParser:
@@ -28,16 +26,18 @@ def parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    d = sub.add_parser("docs", help="write OPTIONS.md, IMPORTS.md, REVDEPS.md")
+    d = sub.add_parser(
+        "docs", help=f"write OPTIONS.md, IMPORTS.md, REVDEPS.md and {index.FILENAME}"
+    )
     d.add_argument(
         "which",
         nargs="*",
         metavar="{" + ",".join(DOCS) + "}",
-        help="documents to write (default: all); revdeps evaluates every host",
+        help="documents to write (default: all); all but imports evaluate every host",
     )
 
     ix = sub.add_parser(
-        "index", help=f"write {index.FILENAME}: evaluated options and module files, every host"
+        "index", help=f"write only {index.FILENAME}, or print it: evaluated options and files"
     )
     ix.add_argument(
         "-o",
@@ -75,9 +75,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if args.cmd == "docs":
+        names = args.which or DOCS
+        survey = index.collect(cfg) if EVALUATED & set(names) else None
+        write = {
+            "options": lambda: options_index.run(cfg, survey),
+            "imports": lambda: imports_index.run(cfg),
+            # Without a survey it evaluates the module graphs itself.
+            "revdeps": lambda: revdeps.run(cfg, survey),
+            "index": lambda: index.write(cfg, survey),
+        }
         # Every document is attempted; one failing keeps its old file.
-        rcs = [DOCS[name](cfg) for name in args.which or DOCS]
-        return max(rcs)
+        return max(write[name]() for name in names)
     if args.cmd == "index":
         return index.run(cfg, args.output)
     if args.cmd == "impact":

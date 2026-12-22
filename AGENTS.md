@@ -1,16 +1,18 @@
 # nix-surveyor
 
 Python CLI and library that indexes a NixOS configuration flake (OPTIONS.md,
-IMPORTS.md, REVDEPS.md) and reports change impact and convention drift. The
+IMPORTS.md, REVDEPS.md, surveyor-index.json) and reports change impact and
+convention drift. The
 README describes the commands and `nix-surveyor.toml`.
 
 ## Layout
 
 | Path | What lives here |
 |---|---|
-| `src/nix_surveyor/parse.py` | Text-level Nix parser: declarations, set option paths, imports. No paths, no config. |
+| `src/nix_surveyor/parse.py` | Text-level Nix parser: declarations, set option paths, imports. No paths, no config. Behind IMPORTS.md, `impact` and `lint`. |
 | `src/nix_surveyor/config.py` | `nix-surveyor.toml` loading and path labels (`<name>/…`, sibling resolution, jj `.ws` layout). |
 | `src/nix_surveyor/{options_index,imports_index,revdeps,index,impact,lint}.py` | One command each. |
+| `src/nix_surveyor/index.py` | Also the shared evaluation (`collect` → `Survey`) that OPTIONS.md, REVDEPS.md and the index render from. |
 | `src/nix_surveyor/index.nix` | What `index` applies to each evaluated host. Inside a submodule it forces booleans only: disabled entries hold values that don't evaluate. |
 | `tests/` | pytest; `test_commands.py` builds a small fleet in `tmp_path`, `test_index.py` evaluates `index.nix` with `nix-instantiate`. |
 | `package.nix` | buildPythonPackage; the build runs the tests. |
@@ -21,9 +23,9 @@ README describes the commands and `nix-surveyor.toml`.
   as defaults. Consumers configure them in `nix-surveyor.toml`.
 - Generated documents must stay deterministic (sorted, no timestamps): their
   consumers commit them and CI diffs them.
-- A generator that finds nothing, or a revdeps or index run where any host
+- A generator that finds nothing, or an evaluated document when any host
   fails to evaluate, exits non-zero without writing, so a broken run never
   replaces a good document.
 - `parse.py` keeps offsets stable (`strip_comments_and_strings` blanks with
-  spaces) because line numbers in OPTIONS.md come from it.
+  spaces): `lint` reports line numbers from it.
 - `just test` and `just lint` before a PR; CI runs `nix flake check`.
