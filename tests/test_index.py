@@ -32,11 +32,12 @@ skip_inputs = ["secrets"]
 """
 
 
+PRESETS_HASH = "sha256-ScVeacHJmdvly+PmtF2aEerHQc0kOCRNZB7sbpBW1aY="
 LOCK = {
     "root": "root",
     "nodes": {
         "root": {"inputs": {"presets": "presets"}},
-        "presets": {"original": {"owner": "acme"}},
+        "presets": {"original": {"owner": "acme"}, "locked": {"narHash": PRESETS_HASH}},
     },
 }
 
@@ -52,7 +53,7 @@ def write(root: Path, files: dict[str, str]) -> None:
 def ws(tmp_path: Path) -> Path:
     """A repo root with a config and a lock that owns the `presets` input."""
     root = tmp_path / "fleet-config"
-    write(root, {"nix-surveyor.toml": CONFIG, "flake.lock": json.dumps(LOCK)})
+    write(root, {"nix-surveyor.toml": CONFIG})
     return root
 
 
@@ -320,11 +321,11 @@ def test_expr_module_files_and_users(survey: dict[str, Any]):
 
 ROOTS = {
     "/nix/store/aaa-source": "fleet-config",
-    "/nix/store/bbb-source": "presets",
+    revdeps.store_path(PRESETS_HASH): "presets",
     "/nix/store/ccc-source": "nixpkgs",
     "/nix/store/ddd-source": "secrets",
 }
-A, P = "/nix/store/aaa-source", "/nix/store/bbb-source"
+A, P = "/nix/store/aaa-source", revdeps.store_path(PRESETS_HASH)
 
 
 def option(path: str, **kw: Any) -> dict[str, Any]:
@@ -689,6 +690,25 @@ def test_impact_reports_from_the_index(ws: Path, capsys):
     assert "sets options of" not in capsys.readouterr().out
 
 
+def test_store_paths_from_the_lock():
+    # A real pair: `nix flake metadata --json` of a flake, `.locked.narHash` and `.path`.
+    assert revdeps.store_path(PRESETS_HASH) == "/nix/store/q0pahlwh22qwxzazkhjhf2553vdqz8bp-source"
+    lock = {
+        "root": "root",
+        "nodes": {
+            "root": {"inputs": {"a": "a", "b": ["a", "c"], "gone": "nope"}},
+            "a": {"locked": {"narHash": PRESETS_HASH}, "inputs": {"c": "c", "back": "a"}},
+            "c": {"locked": {}},
+        },
+    }
+    here = revdeps.store_path(PRESETS_HASH)
+    # `b` follows a/c, which has no NAR hash; `back` would loop.
+    assert revdeps.lock_tree("/nix/store/r-source", lock) == {
+        "path": "/nix/store/r-source",
+        "inputs": {"a": {"path": here, "inputs": {}}},
+    }
+
+
 def test_dumps_is_line_oriented():
     text = index.dumps({"a": {"b": ["x", "y"], "c": {}}, "d": None})
     assert text == '{\n  "a": {\n    "b": ["x", "y"],\n    "c": {}\n  },\n  "d": null\n}'
@@ -700,8 +720,8 @@ def fake_nix(monkeypatch: pytest.MonkeyPatch, hosts: dict[str, Any]) -> list[str
     seen: list[str] = []
 
     def fake(self: revdeps.Nix, args: list[str], timeout: int = 600) -> Any:
-        if args[:2] == ["flake", "archive"]:
-            return {"path": A, "inputs": {"presets": {"path": P, "inputs": {}}}}
+        if args[:2] == ["flake", "metadata"]:
+            return {"path": A, "locks": LOCK}
         if args[2] == ".#nixosConfigurations":
             return sorted(hosts)
         seen.append(args[-1])
@@ -766,8 +786,8 @@ def test_cli_index_retries_without_submodule_values(
     seen: list[str] = []
 
     def fake(self: revdeps.Nix, args: list[str], timeout: int = 600) -> Any:
-        if args[:2] == ["flake", "archive"]:
-            return {"path": A, "inputs": {"presets": {"path": P, "inputs": {}}}}
+        if args[:2] == ["flake", "metadata"]:
+            return {"path": A, "locks": LOCK}
         if args[2] == ".#nixosConfigurations":
             return sorted(hosts)
         host = args[2].rsplit(".", 1)[1]

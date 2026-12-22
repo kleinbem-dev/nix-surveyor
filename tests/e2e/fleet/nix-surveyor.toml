@@ -1,0 +1,6 @@
+name = "fleet"
+module_dirs = ["modules"]
+consumer_dirs = ["hosts"]
+
+[revdeps]
+unused_scan = ["modules"]

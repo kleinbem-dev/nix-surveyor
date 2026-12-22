@@ -20,6 +20,11 @@ fmt:
     ruff check --fix .
     find . -name '*.nix' -not -path './.*' -print0 | xargs -0 nixfmt
 
+# docs and impact on a git checkout of a fixture fleet, with the real nix.
+e2e:
+    ./tests/e2e/run.sh
+
 # Everything CI checks.
 check:
     nix flake check -L
+    ./tests/e2e/run.sh

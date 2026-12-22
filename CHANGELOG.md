@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.1
+
+- The evaluated documents work on a git checkout under Determinate Nix, which
+  is what CI runs: input store paths come from `nix flake metadata` and the
+  lock's NAR hashes, no longer from `nix flake archive --dry-run`, which fails
+  there. The lock is now read as evaluated, so with `NIX_OVERRIDES` applied.
+- A directory module of the flake itself (`imports = [ ./hosts/alpha ]`) is
+  named `hosts/alpha/default.nix` also when its source isn't in the store.
+- An end-to-end test on a fixture fleet runs in CI.
+
 ## 0.3.0
 
 - `OPTIONS.md` is rendered from the evaluated index instead of a text scan. It
