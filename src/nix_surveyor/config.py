@@ -8,6 +8,7 @@ at `<repo>.ws/<name>/`.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -72,6 +73,7 @@ class Config:
     omit_inputs: frozenset[str] = frozenset({"nixpkgs"})
     skip_inputs: frozenset[str] = frozenset()
     unused_scan: tuple[str, ...] = ()
+    index_namespaces: tuple[str, ...] = ("my",)
 
     @property
     def hosts_path(self) -> Path:
@@ -161,6 +163,12 @@ def load(path: Path) -> Config:
     revdeps = data.get("revdeps", {})
     impact = data.get("impact", {})
     imports = data.get("imports", {})
+    first_party = _strs(lint, "first_party", (namespace,))
+    index_namespaces = _strs(data.get("index", {}), "namespaces", first_party)
+    # They are spliced into a Nix expression.
+    name = r"[A-Za-z_][A-Za-z0-9_'-]*"
+    if bad := [ns for ns in index_namespaces if not re.fullmatch(rf"{name}(\.{name})*", ns)]:
+        raise ConfigError(f"index.namespaces: not an attribute path: {', '.join(bad)}")
 
     cfg = Config(
         root=root,
@@ -176,7 +184,8 @@ def load(path: Path) -> Config:
         omit_inputs=frozenset(_strs(revdeps, "omit_inputs", ("nixpkgs",))),
         skip_inputs=frozenset(_strs(revdeps, "skip_inputs")),
         unused_scan=_strs(revdeps, "unused_scan"),
-        first_party=frozenset(_strs(lint, "first_party", (namespace,))),
+        first_party=frozenset(first_party),
+        index_namespaces=index_namespaces,
         upstream_namespaces=DEFAULT_UPSTREAM_NAMESPACES
         | frozenset(_strs(lint, "extra_namespaces")),
     )

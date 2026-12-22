@@ -59,8 +59,10 @@ class Nix:
             check=False,
         )
         if res.returncode != 0:
-            lines = (res.stderr or "").strip().splitlines()
-            raise RuntimeError(lines[-1] if lines else f"nix exited {res.returncode}")
+            lines = [ln.strip() for ln in (res.stderr or "").strip().splitlines()]
+            # The message sits above the source excerpt Nix prints last.
+            errors = [ln for ln in lines if ln.startswith("error: ")]
+            raise RuntimeError((errors or lines or [f"nix exited {res.returncode}"])[-1])
         return json.loads(res.stdout)
 
 
@@ -134,30 +136,41 @@ def fmt_consumers(consumers: set[str], all_hosts: set[str]) -> str:
     return "; ".join(parts)
 
 
+def discover(nix: Nix, cfg: Config) -> tuple[list[str], dict[str, str], set[str]]:
+    """Host names, and input_roots() for the flake as locked."""
+    hosts = nix.json(["eval", "--impure", ".#nixosConfigurations", "--apply", "builtins.attrNames"])
+    tree = nix.json(["flake", "archive", "--dry-run"])
+    lock = json.loads((cfg.root / "flake.lock").read_text())
+    return (hosts, *input_roots(cfg, tree, lock))
+
+
+def eval_hosts(nix: Nix, hosts: list[str], apply: str) -> dict[str, Any]:
+    """`apply` on each nixosConfiguration, four at a time; a host that fails
+    maps to its exception."""
+
+    def eval_host(host: str) -> Any:
+        return nix.json(["eval", "--impure", f".#nixosConfigurations.{host}", "--apply", apply])
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(hosts, pool.map(lambda h: _safe(eval_host, h), hosts), strict=True))
+
+
+DISCOVER_ERRORS = (RuntimeError, subprocess.SubprocessError, OSError, ValueError)
+
+
 def run(cfg: Config) -> int:
     nix = Nix(cfg)
     try:
-        hosts = nix.json(
-            ["eval", "--impure", ".#nixosConfigurations", "--apply", "builtins.attrNames"]
-        )
-        tree = nix.json(["flake", "archive", "--dry-run"])
-        lock = json.loads((cfg.root / "flake.lock").read_text())
-        roots, owned = input_roots(cfg, tree, lock)
-    except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as e:
+        hosts, roots, owned = discover(nix, cfg)
+    except DISCOVER_ERRORS as e:
         print(f"❌ revdeps: {e}", file=sys.stderr)
         return 1
-
-    def eval_host(host: str) -> Any:
-        return nix.json(["eval", "--impure", f".#nixosConfigurations.{host}", "--apply", APPLY])
 
     files: dict[Loc, set[str]] = defaultdict(set)
     disabled: dict[Loc, set[str]] = defaultdict(set)
     failed: dict[str, str] = {}
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        results = dict(zip(hosts, pool.map(lambda h: _safe(eval_host, h), hosts), strict=True))
-
-    for host, res in results.items():
+    for host, res in eval_hosts(nix, hosts, APPLY).items():
         if isinstance(res, Exception):
             failed[host] = str(res)
             continue

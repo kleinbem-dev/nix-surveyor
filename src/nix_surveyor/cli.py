@@ -1,4 +1,4 @@
-"""Command line: `nix-surveyor [-C DIR] <docs|impact|lint|config> …`."""
+"""Command line: `nix-surveyor [-C DIR] <docs|index|impact|lint|config> …`."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, impact, imports_index, lint, options_index, revdeps
+from . import __version__, impact, imports_index, index, lint, options_index, revdeps
 from .config import ConfigError, find_config, load
 
 DOCS = {
@@ -34,6 +34,16 @@ def parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="{" + ",".join(DOCS) + "}",
         help="documents to write (default: all); revdeps evaluates every host",
+    )
+
+    ix = sub.add_parser(
+        "index", help=f"write {index.FILENAME}: evaluated options and module files, every host"
+    )
+    ix.add_argument(
+        "-o",
+        "--output",
+        metavar="FILE",
+        help=f"write here instead of <output_dir>/{index.FILENAME}; - for stdout",
     )
 
     i = sub.add_parser("impact", help="blast radius of changed files")
@@ -68,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
         # Every document is attempted; one failing keeps its old file.
         rcs = [DOCS[name](cfg) for name in args.which or DOCS]
         return max(rcs)
+    if args.cmd == "index":
+        return index.run(cfg, args.output)
     if args.cmd == "impact":
         return impact.run(cfg, args.files, args.changed)
     if args.cmd == "lint":

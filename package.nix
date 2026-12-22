@@ -7,6 +7,9 @@
   hatchling,
   pytestCheckHook,
   gitMinimal,
+  nixVersions,
+  # For the nixpkgs source: `path` alone is a Python package in this set.
+  pkgs,
 }:
 let
   init = builtins.readFile ./src/nix_surveyor/__init__.py;
@@ -29,12 +32,22 @@ buildPythonPackage {
 
   build-system = [ hatchling ];
 
-  # test_impact builds throwaway git repos.
+  # test_impact builds throwaway git repos; test_index evaluates index.nix
+  # against nixpkgs' module system.
   nativeCheckInputs = [
     pytestCheckHook
     gitMinimal
+    nixVersions.stable
   ];
-  pythonImportsCheck = [ "nix_surveyor" ];
+  env.NIX_SURVEYOR_TEST_LIB = builtins.path {
+    path = pkgs.path + "/lib";
+    name = "nixpkgs-lib";
+  };
+  # index reads index.nix from the installed package.
+  pythonImportsCheck = [
+    "nix_surveyor"
+    "nix_surveyor.index"
+  ];
 
   meta = {
     description = "Survey a NixOS flake: option index, import map, reverse dependencies, change impact and convention lint";
