@@ -97,7 +97,9 @@ class Option:
             if self.set_by is None
             else {f: sorted(c) for f, c in sorted(self.set_by.items())},
         }
-        if "bool" in self.types:
+        # Not for an element option: it was never evaluated, so an empty list
+        # would read as "off everywhere".
+        if "bool" in self.types and self.set_by is not None:
             out["true_on"] = sorted(self.true_on)
         return out
 
@@ -166,6 +168,13 @@ def build(
     inputs: dict[str, set[str]] = {}
     for (name, _), consumers in files.items():
         inputs.setdefault(name, set()).update(consumers)
+    # Other people's inputs are indexed as a whole, as in REVDEPS.md. Merged
+    # by key: a nested input's file can spell the same `<input>/<path>`.
+    owned_files: dict[str, tuple[set[str], set[str]]] = {}
+    for which, by_loc in enumerate((files, disabled)):
+        for loc, consumers in by_loc.items():
+            if loc[0] in owned:
+                owned_files.setdefault("/".join(loc), (set(), set()))[which].update(consumers)
     document = {
         "version": SCHEMA,
         "namespaces": sorted(cfg.index_namespaces),
@@ -173,14 +182,9 @@ def build(
         "users": sorted(users),
         "unread_values": sorted(unread),
         "inputs": {k: sorted(v) for k, v in sorted(inputs.items())},
-        # Other people's inputs are indexed as a whole, as in REVDEPS.md.
         "files": {
-            "/".join(loc): {
-                "loaded_by": sorted(files.get(loc, ())),
-                "disabled_by": sorted(disabled.get(loc, ())),
-            }
-            for loc in sorted({*files, *disabled})
-            if loc[0] in owned
+            k: {"loaded_by": sorted(v[0]), "disabled_by": sorted(v[1])}
+            for k, v in sorted(owned_files.items())
         },
         "options": {k: v.to_json() for k, v in sorted(options.items())},
     }

@@ -369,6 +369,7 @@ def results() -> dict[str, Any]:
                         files=["<unknown-file>", f"{P}/flake.nix, via option flake.nixosModules.c"],
                     ),
                     option("my.sites.<name>.root", type="str", files=None),
+                    option("my.sites.<name>.enable", files=None),
                     option(
                         "my.vault.enable",
                         positions=[{"file": "/nix/store/ddd-source/s.nix", "line": 1}],
@@ -432,6 +433,8 @@ def test_build_merges_hosts(ws: Path):
     }
     assert out["options"]["my.sites.<name>.root"]["set_by"] is None
     assert "true_on" not in out["options"]["my.sites.<name>.root"]
+    # A boolean element option was never evaluated: no empty true_on either.
+    assert "true_on" not in out["options"]["my.sites.<name>.enable"]
     assert 'my.odd."a.b"' in out["options"]
     # Declared by a skipped input: not indexed at all.
     assert "my.vault.enable" not in out["options"]
@@ -439,12 +442,29 @@ def test_build_merges_hosts(ws: Path):
     assert list(out["options"]) == sorted(out["options"])
 
 
+def test_build_merges_files_that_share_a_key(ws: Path):
+    """A nested input's file can spell the same `<input>/<path>` as its parent's."""
+    cfg = load(ws / "nix-surveyor.toml")
+    roots = {P: "presets", "/nix/store/eee-source": "presets/sub"}
+    hosts = {
+        "alpha": {"nixos": {"files": [node(f"{P}/sub/m.nix")], "options": []}, "hm": {}},
+        "beta": {
+            "nixos": {"files": [node("/nix/store/eee-source/m.nix", disabled=True)], "options": []},
+            "hm": {},
+        },
+    }
+    survey = index.build(cfg, ["alpha", "beta"], hosts, roots, {"presets", "presets/sub"})
+    assert survey.document["files"] == {
+        "presets/sub/m.nix": {"loaded_by": ["alpha"], "disabled_by": ["beta"]}
+    }
+
+
 def document(**options: dict[str, Any]) -> dict[str, Any]:
     return {
         "namespaces": ["my"],
         "hosts": ["alpha", "beta"],
         "unread_values": [],
-        "options": {k.replace("__", "."): v for k, v in options.items()},
+        "options": {k.replace("__", ".").replace("STAR", "*"): v for k, v in options.items()},
     }
 
 
@@ -482,6 +502,16 @@ def test_options_doc_groups_by_feature(ws: Path):
                 ),
                 "my.sites": opt("fleet-config/modules/web.nix:20"),
                 "my.sites.<name>.root": opt("fleet-config/modules/web.nix:22", element=True),
+                # Never evaluated: no feature of its own, and not "off".
+                "my.sites.<name>.enable": opt("fleet-config/modules/web.nix:23", element=True),
+                # A feature that is a submodule, with one nested in it: what
+                # sets them as a whole (a function, an import) counts.
+                "my.app": opt("fleet-config/modules/app.nix:1", {"x/fn.nix": ["alpha"]})
+                | {"type": "submodule"},
+                "my.app.enable": opt("fleet-config/modules/app.nix:2", true_on=[]),
+                "my.app.settings": opt("fleet-config/modules/app.nix:3", {"x/imp.nix": ["beta"]})
+                | {"type": "submodule"},
+                "my.app.settings.level": opt("fleet-config/modules/app.nix:4"),
                 "my.base.debug": opt("fleet-config/modules/base.nix", true_on=["alpha", "beta"]),
                 "my.user": opt("fleet-config/modules/base.nix:2"),
                 # A submodule holding options is no entry of its own.
@@ -494,7 +524,7 @@ def test_options_doc_groups_by_feature(ws: Path):
     )
     assert text.startswith("# `my.*` Options Index\n")
     assert "> Regenerate with `just docs`." in text
-    assert "**Options indexed:** 11 in 6 groups  \n**Hosts evaluated:** 2" in text
+    assert "**Options indexed:** 16 in 7 groups  \n**Hosts evaluated:** 2" in text
     # tls has its own enable but belongs to the outermost feature, my.web.
     web = text[
         text.index("### `my.web`") : text.index("## `my.sites`")
@@ -511,8 +541,16 @@ def test_options_doc_groups_by_feature(ws: Path):
     sites = text[text.index("### `my.sites`") :].split("\n\n")[1]
     assert sites == (
         "- **Declared:** `fleet-config/modules/web.nix:20`\n"
-        "- **Sub-options:** `<name>.root`\n"
+        "- **Sub-options:** `<name>.enable`, `<name>.root`\n"
         "- **Configured in:** _(not set anywhere)_"
+    )
+    assert "### `my.sites.<name>`" not in text
+    app = text[text.index("### `my.app`") :].split("\n\n")[1]
+    assert app == (
+        "- **Declared:** `fleet-config/modules/app.nix:1`\n"
+        "- **Sub-options:** `enable`, `settings.level`\n"
+        "- **Configured in:** `x/fn.nix`, `x/imp.nix`\n"
+        "- **Enabled on:** _(nowhere)_"
     )
     base = text[text.index("### `my.base`") :].split("\n\n")[1]
     assert base.startswith(
@@ -558,6 +596,20 @@ def test_options_doc_namespaces_and_unread_values(ws: Path):
     assert "- **Enabled on:** _(nowhere)_" in text
 
 
+def test_options_doc_element_options_without_a_holder(ws: Path):
+    """Only declarations are known: neither "not set" nor "off" is claimed."""
+    text = options_index.render(
+        load(ws / "nix-surveyor.toml"),
+        document(my__rules__STAR__enable=opt("fleet-config/modules/r.nix:3", element=True)),
+    )
+    rules = text[text.index("### `my.rules.*`") :].split("\n\n")[1]
+    assert rules == (
+        "- **Declared:** `fleet-config/modules/r.nix:3`\n"
+        "- **Sub-options:** `enable`\n"
+        "- **Configured in:** _(per element, not tracked)_"
+    )
+
+
 def test_dumps_is_line_oriented():
     text = index.dumps({"a": {"b": ["x", "y"], "c": {}}, "d": None})
     assert text == '{\n  "a": {\n    "b": ["x", "y"],\n    "c": {}\n  },\n  "d": null\n}'
@@ -596,7 +648,7 @@ def test_cli_index_writes_file(ws: Path, monkeypatch: pytest.MonkeyPatch, capsys
     assert data["options"]["my.web.enable"]["true_on"] == ["alpha"]
     assert "presets/cache.nix" in data["files"]
     assert seen[0].endswith('{ namespaces = [ [ "my" ] ]; submoduleValues = true; }')
-    assert "2 hosts, 4 options" in capsys.readouterr().out
+    assert "2 hosts, 5 options" in capsys.readouterr().out
 
     # Deterministic: a second run writes the same bytes.
     before = out.read_bytes()

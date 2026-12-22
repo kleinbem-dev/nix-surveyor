@@ -5,7 +5,7 @@ change reaches before you make it:
 
 | Command | Output |
 |---|---|
-| `nix-surveyor docs options` | `OPTIONS.md`: every option you declare, grouped by feature: where it is declared, its sub-options, which hosts, users and modules set it, and where it is enabled |
+| `nix-surveyor docs options` | `OPTIONS.md`: every option an evaluated host or user has under your namespaces, grouped by feature: where it is declared, its sub-options, which hosts, users and modules set it, and where it is enabled |
 | `nix-surveyor docs imports` | `IMPORTS.md`: each host's top-level imports by kind, plus a reverse index |
 | `nix-surveyor docs revdeps` | `REVDEPS.md`: which hosts and home-manager users load each module file, transitive imports included |
 | `nix-surveyor docs index` | `surveyor-index.json`: the same as `OPTIONS.md` and `REVDEPS.md` per option and per file, for scripts and `jq` |
@@ -53,7 +53,7 @@ One entry of `surveyor-index.json`:
 `declared` is where the option is written, `modules` the module files that
 declare it (they differ when a helper builds the option). `set_by` maps each
 file that defines the option to the hosts and `user@host`s it does so for; the
-default alone is not listed. `true_on` exists for booleans. Next to `options`,
+default alone is not listed. `true_on` exists for evaluated booleans. Next to `options`,
 `files` lists who loads or disables each file of your own inputs, and `inputs`
 who loads anything from each flake input.
 
@@ -61,7 +61,8 @@ Limits of the evaluated documents:
 
 - Options of `attrsOf` and `listOf` submodule elements appear as
   `my.sites.<name>.root` and `my.rules.*.port` with their declaration only;
-  `set_by` is `null`.
+  `set_by` is `null` and there is no `true_on`. `OPTIONS.md` lists them with
+  the option that holds them.
 - A definition under a `mkIf` that is off doesn't count. Inside a
   `types.submodule` option this only holds for a `mkIf` around the whole
   definition: one further in is not evaluated (values there may not evaluate
@@ -75,6 +76,9 @@ Limits of the evaluated documents:
   the host is read again without them, with a warning, and is listed under
   `unread_values`: `true_on` then lacks it for options inside submodules.
 - Options declared only in a `revdeps.skip_inputs` input are left out.
+- Only what an evaluated host or user loads is seen. An option declared in a
+  module that none of them imports is not listed (`REVDEPS.md` names such
+  files under "Unused").
 - nix-on-droid hosts and flake-parts modules are not covered.
 
 It assumes the "switchboard" layout: modules declare options under one
