@@ -10,8 +10,9 @@ README describes the commands and `nix-surveyor.toml`.
 |---|---|
 | `src/nix_surveyor/parse.py` | Text-level Nix parser: declarations, set option paths, imports. No paths, no config. |
 | `src/nix_surveyor/config.py` | `nix-surveyor.toml` loading and path labels (`<name>/…`, sibling resolution, jj `.ws` layout). |
-| `src/nix_surveyor/{options_index,imports_index,revdeps,impact,lint}.py` | One command each. |
-| `tests/` | pytest; `test_commands.py` builds a small fleet in `tmp_path`. |
+| `src/nix_surveyor/{options_index,imports_index,revdeps,index,impact,lint}.py` | One command each. |
+| `src/nix_surveyor/index.nix` | What `index` applies to each evaluated host. Inside a submodule it forces booleans only: disabled entries hold values that don't evaluate. |
+| `tests/` | pytest; `test_commands.py` builds a small fleet in `tmp_path`, `test_index.py` evaluates `index.nix` with `nix-instantiate`. |
 | `package.nix` | buildPythonPackage; the build runs the tests. |
 
 ## Rules
@@ -20,9 +21,9 @@ README describes the commands and `nix-surveyor.toml`.
   as defaults. Consumers configure them in `nix-surveyor.toml`.
 - Generated documents must stay deterministic (sorted, no timestamps): their
   consumers commit them and CI diffs them.
-- A generator that finds nothing, or a revdeps run where any host fails to
-  evaluate, exits non-zero without writing, so a broken run never replaces a
-  good document.
+- A generator that finds nothing, or a revdeps or index run where any host
+  fails to evaluate, exits non-zero without writing, so a broken run never
+  replaces a good document.
 - `parse.py` keeps offsets stable (`strip_comments_and_strings` blanks with
   spaces) because line numbers in OPTIONS.md come from it.
 - `just test` and `just lint` before a PR; CI runs `nix flake check`.

@@ -72,6 +72,7 @@ class Config:
     omit_inputs: frozenset[str] = frozenset({"nixpkgs"})
     skip_inputs: frozenset[str] = frozenset()
     unused_scan: tuple[str, ...] = ()
+    index_namespaces: tuple[str, ...] = ("my",)
 
     @property
     def hosts_path(self) -> Path:
@@ -141,6 +142,13 @@ def _strs(data: dict, key: str, default: tuple[str, ...] = ()) -> tuple[str, ...
     return tuple(v)
 
 
+def _section(data: dict, key: str) -> dict:
+    v = data.get(key, {})
+    if not isinstance(v, dict):
+        raise ConfigError(f"{key}: expected a table")
+    return v
+
+
 def _table(data: dict, key: str) -> dict[str, str]:
     v = data.get(key, {})
     if not isinstance(v, dict) or not all(isinstance(x, str) for x in v.values()):
@@ -157,10 +165,11 @@ def load(path: Path) -> Config:
 
     root = path.parent
     namespace = data.get("namespace", "my")
-    lint = data.get("lint", {})
-    revdeps = data.get("revdeps", {})
-    impact = data.get("impact", {})
-    imports = data.get("imports", {})
+    lint = _section(data, "lint")
+    revdeps = _section(data, "revdeps")
+    impact = _section(data, "impact")
+    imports = _section(data, "imports")
+    first_party = _strs(lint, "first_party", (namespace,))
 
     cfg = Config(
         root=root,
@@ -176,7 +185,8 @@ def load(path: Path) -> Config:
         omit_inputs=frozenset(_strs(revdeps, "omit_inputs", ("nixpkgs",))),
         skip_inputs=frozenset(_strs(revdeps, "skip_inputs")),
         unused_scan=_strs(revdeps, "unused_scan"),
-        first_party=frozenset(_strs(lint, "first_party", (namespace,))),
+        first_party=frozenset(first_party),
+        index_namespaces=_strs(_section(data, "index"), "namespaces", first_party),
         upstream_namespaces=DEFAULT_UPSTREAM_NAMESPACES
         | frozenset(_strs(lint, "extra_namespaces")),
     )

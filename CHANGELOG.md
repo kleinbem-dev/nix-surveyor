@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- `nix-surveyor index` writes `surveyor-index.json`: every option under the
+  indexed namespaces as the module system evaluates it (declaration, the files
+  that set it per host and user, where a boolean is true), plus who loads each
+  module file. It sees options that helpers generate and home-manager options,
+  which the text scan behind `OPTIONS.md` misses. `[index] namespaces` selects
+  the namespaces (default: `lint.first_party`).
+- A failed `nix` call reports the error message, not the source excerpt below it.
+
 ## 0.1.0
 
 First release, moved out of kleinbem/nix-config's `scripts/` (`_nix_options.py`,

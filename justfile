@@ -10,7 +10,7 @@ lint:
     ruff check .
     ruff format --check .
     pyright
-    nixfmt --check *.nix
+    find . -name '*.nix' -not -path './.*' -print0 | xargs -0 nixfmt --check
     statix check .
     deadnix --fail .
 
@@ -18,7 +18,7 @@ lint:
 fmt:
     ruff format .
     ruff check --fix .
-    nixfmt *.nix
+    find . -name '*.nix' -not -path './.*' -print0 | xargs -0 nixfmt
 
 # Everything CI checks.
 check:
