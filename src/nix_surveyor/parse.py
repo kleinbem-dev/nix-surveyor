@@ -399,25 +399,38 @@ def _classify_import(
     return ImportEntry("other", t, t)
 
 
+def _at_top_level(text: str) -> bool:
+    return (
+        _depth(text) == 0
+        and text.count("(") == text.count(")")
+        and text.count("[") == text.count("]")
+    )
+
+
 def extract_imports_in_file(
     path: Path,
     input_kinds: Mapping[str, str] | None = None,
     users_dir: str = "users",
 ) -> list[ImportEntry]:
-    """Return entries from the outermost `imports = [ … ]` block, not one in
-    a nested `containers.<name>.config` or home-manager user."""
+    """Return entries from the returned module's top-level `imports = [ … ]`
+    block, ignoring `let`-bound helpers and nested `containers.<name>.config`
+    or home-manager user attrsets."""
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
     src = strip_comments_and_strings(raw)
-    # Outermost first; on a tie, the one after the most top-level `in`s, so a
-    # let-bound helper module loses to the module the file returns.
-    ins = [m.start() for m in _IN_RE.finditer(src) if _depth(src[: m.start()]) == 0]
-    m = min(
-        IMPORTS_BLOCK_RE.finditer(src),
-        key=lambda m: (_depth(src[: m.start()]), -sum(p < m.start() for p in ins)),
-        default=None,
+    # Only consider `imports = [ … ]` directly in the returned module attrset
+    # (brace depth 1, after any top-level `let … in`).
+    ins = [m.start() for m in _IN_RE.finditer(src) if _at_top_level(src[: m.start()])]
+    body_start = ins[-1] if ins else 0
+    m = next(
+        (
+            cand
+            for cand in IMPORTS_BLOCK_RE.finditer(src)
+            if cand.start() >= body_start and _depth(src[: cand.start()]) == 1
+        ),
+        None,
     )
     if not m:
         return []
