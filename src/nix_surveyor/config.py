@@ -190,6 +190,10 @@ def load(path: Path) -> Config:
         upstream_namespaces=DEFAULT_UPSTREAM_NAMESPACES
         | frozenset(_strs(lint, "extra_namespaces")),
     )
+    hosts_path = cfg.hosts_path.resolve()
+    users_path = cfg.users_path.resolve()
+    if hosts_path.is_relative_to(users_path) or users_path.is_relative_to(hosts_path):
+        raise ConfigError(f"{path}: hosts_dir and users_dir must not overlap")
     return replace(
         cfg,
         module_dirs=tuple(cfg.resolve(p) for p in _strs(data, "module_dirs")),

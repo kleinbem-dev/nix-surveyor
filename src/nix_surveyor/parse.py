@@ -357,7 +357,7 @@ class ImportEntry:
 
 # An `imports = [ … ];` binding; the outermost one is the file's own.
 IMPORTS_BLOCK_RE = re.compile(_START + r"imports\s*=\s*\[")
-_IN_RE = re.compile(r"(?<![\w'-])in(?![\w'-])")
+_TOP_TOKEN_RE = re.compile(r"\{|\}|(?<![\w'./-])(?P<kw>let|in)(?![\w'./-])")
 
 
 def _classify_import(
@@ -399,25 +399,67 @@ def _classify_import(
     return ImportEntry("other", t, t)
 
 
+def _returned_module_start(src: str) -> int:
+    """Return the index where the file's returned module expression begins,
+    skipping top-level `let … in` bindings (even inside wrapping parentheses)
+    without treating path components like `./in/extra.nix` or trailing
+    `// (let … in …)` expressions as boundaries."""
+    brace_depth = 0
+    let_depth = 0
+    body_start = 0
+    n = len(src)
+    for m in _TOP_TOKEN_RE.finditer(src):
+        tok = m.group(0)
+        if tok == "{":
+            if brace_depth == 0 and let_depth == 0:
+                close = find_matching_brace(src, m.end())
+                if close < 0:
+                    break
+                # Function parameter attrset `{ ... }:` (or `{ ... } @ args:`): skip past it.
+                k = close + 1
+                while k < n and src[k].isspace():
+                    k += 1
+                if k < n and src[k] == "@":
+                    k += 1
+                    while k < n and (src[k].isspace() or src[k].isalnum() or src[k] in "_'-"):
+                        k += 1
+                if k >= n or src[k] != ":":
+                    # Reached the returned module attrset itself; stop before any trailing `// let`.
+                    break
+            brace_depth += 1
+        elif tok == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif brace_depth == 0:
+            if tok == "let":
+                let_depth += 1
+            elif tok == "in" and let_depth > 0:
+                let_depth -= 1
+                if let_depth == 0:
+                    body_start = m.end()
+    return body_start
+
+
 def extract_imports_in_file(
     path: Path,
     input_kinds: Mapping[str, str] | None = None,
     users_dir: str = "users",
 ) -> list[ImportEntry]:
-    """Return entries from the outermost `imports = [ … ]` block, not one in
-    a nested `containers.<name>.config` or home-manager user."""
+    """Return entries from the returned module's top-level `imports = [ … ]`
+    block, ignoring `let`-bound helpers and nested `containers.<name>.config`
+    or home-manager user attrsets."""
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
     src = strip_comments_and_strings(raw)
-    # Outermost first; on a tie, the one after the most top-level `in`s, so a
-    # let-bound helper module loses to the module the file returns.
-    ins = [m.start() for m in _IN_RE.finditer(src) if _depth(src[: m.start()]) == 0]
-    m = min(
-        IMPORTS_BLOCK_RE.finditer(src),
-        key=lambda m: (_depth(src[: m.start()]), -sum(p < m.start() for p in ins)),
-        default=None,
+    body_start = _returned_module_start(src)
+    m = next(
+        (
+            cand
+            for cand in IMPORTS_BLOCK_RE.finditer(src)
+            if cand.start() >= body_start and _depth(src[: cand.start()]) == 1
+        ),
+        None,
     )
     if not m:
         return []

@@ -4,8 +4,8 @@ is covered here by its pure helpers and in test_index.py."""
 
 from __future__ import annotations
 
-import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -295,7 +295,60 @@ def test_revdeps_owns_nested_inputs(ws: Path):
     assert roots["/nix/store/ddd-source"] == "hw"
 
 
-def test_write_doc_failure_with_unremovable_temp(ws: Path):
+def test_write_doc_failure_cleans_up_temp(ws: Path):
     cfg = load(ws / "nix-surveyor.toml")
-    (ws / "docs" / f".OPTIONS.md.{os.getpid()}.tmp").mkdir(parents=True)
-    assert not render.write_doc(cfg, ws / "docs" / "OPTIONS.md", "x\n")
+    out = ws / "docs" / "OPTIONS.md"
+    out.mkdir(parents=True)
+    assert not render.write_doc(cfg, out, "x\n")
+    assert list((ws / "docs").glob(".OPTIONS.md.*.tmp")) == []
+
+
+def test_write_doc_uses_unique_temp_files_concurrently(ws: Path):
+    cfg = load(ws / "nix-surveyor.toml")
+    out = ws / "docs" / "OPTIONS.md"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda i: render.write_doc(cfg, out, f"run {i}\n"), range(16)))
+    assert all(results)
+    assert list((ws / "docs").glob(".OPTIONS.md.*.tmp")) == []
+    assert out.read_text(encoding="utf-8").startswith("run ")
+
+
+def test_write_doc_respects_umask_and_preserves_existing_mode(ws: Path):
+    import sys
+
+    out = ws / "docs" / "NEW.md"
+    src_dir = str(Path(render.__file__).resolve().parents[1])
+    code = (
+        f"import os, sys; sys.path.insert(0, {src_dir!r}); os.umask(0o077); "
+        "from pathlib import Path; "
+        "from nix_surveyor.config import load; "
+        "from nix_surveyor.render import write_doc; "
+        f"cfg = load(Path({str(ws / 'nix-surveyor.toml')!r})); "
+        f"assert write_doc(cfg, Path({str(out)!r}), 'secret\\n')"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+    assert (out.stat().st_mode & 0o777) == 0o600
+
+    out.chmod(0o644)
+    cfg = load(ws / "nix-surveyor.toml")
+    assert render.write_doc(cfg, out, "updated\n")
+    assert (out.stat().st_mode & 0o777) == 0o644
+
+
+@pytest.mark.parametrize(
+    ("hosts_dir", "users_dir"),
+    [
+        ("hosts", "hosts/users"),
+        ("users/hosts", "users"),
+        ("same", "same"),
+        (".", "users"),
+    ],
+)
+def test_overlapping_hosts_and_users_dirs_rejected(tmp_path: Path, hosts_dir: str, users_dir: str):
+    cfg_file = tmp_path / "nix-surveyor.toml"
+    cfg_file.write_text(
+        f'name = "demo"\nhosts_dir = "{hosts_dir}"\nusers_dir = "{users_dir}"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match=r"must not overlap"):
+        load(cfg_file)
