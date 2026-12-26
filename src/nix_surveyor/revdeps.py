@@ -82,7 +82,7 @@ def store_path(nar_hash: str, name: str = "source") -> str:
     """Where Nix keeps a fetched tree with this NAR hash (`sha256-<base64>`).
     Computed here because `nix flake archive --dry-run`, which would print
     it, fails on a git checkout under Determinate Nix
-    (tracking: kleinbem-dev/nix-surveyor#15)."""
+    (upstream: DeterminateSystems/nix-src#879)."""
     algo, _, digest = nar_hash.partition("-")
     digest += "=" * (-len(digest) % 4)  # Nix also accepts it unpadded
     inner = f"source:{algo}:{base64.b64decode(digest).hex()}:/nix/store:{name}"
