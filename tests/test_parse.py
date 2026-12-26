@@ -557,3 +557,20 @@ def test_extract_imports_ignores_sole_nested_user_module_list(tmp_path: Path):
         "{ ... }:\n{\n  home-manager.users.alice = {\n    imports = [ ./hm.nix ];\n  };\n}\n"
     )
     assert extract_imports_in_file(f) == []
+
+
+def test_extract_imports_handles_parenthesized_let_and_in_paths(tmp_path: Path):
+    f = tmp_path / "paren.nix"
+    f.write_text(
+        "{ ... }: (\n"
+        "  let\n"
+        "    helper = { imports = [ ./unused.nix ]; };\n"
+        "  in\n"
+        "  { imports = [ ./real.nix ]; }\n"
+        ")\n"
+    )
+    assert [e.label for e in extract_imports_in_file(f)] == ["./real.nix"]
+
+    g = tmp_path / "path_in.nix"
+    g.write_text("{ imports = [ ./real.nix ]; } // import ./in/extra.nix\n")
+    assert [e.label for e in extract_imports_in_file(g)] == ["./real.nix"]

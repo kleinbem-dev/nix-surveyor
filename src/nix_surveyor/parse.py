@@ -357,7 +357,7 @@ class ImportEntry:
 
 # An `imports = [ … ];` binding; the outermost one is the file's own.
 IMPORTS_BLOCK_RE = re.compile(_START + r"imports\s*=\s*\[")
-_IN_RE = re.compile(r"(?<![\w'-])in(?![\w'-])")
+_TOP_TOKEN_RE = re.compile(r"\{|\}|(?<![\w'./-])(?P<kw>let|in)(?![\w'./-])")
 
 
 def _classify_import(
@@ -399,12 +399,44 @@ def _classify_import(
     return ImportEntry("other", t, t)
 
 
-def _at_top_level(text: str) -> bool:
-    return (
-        _depth(text) == 0
-        and text.count("(") == text.count(")")
-        and text.count("[") == text.count("]")
-    )
+def _returned_module_start(src: str) -> int:
+    """Return the index where the file's returned module expression begins,
+    skipping top-level `let … in` bindings (even inside wrapping parentheses)
+    without treating path components like `./in/extra.nix` or trailing
+    `// (let … in …)` expressions as boundaries."""
+    brace_depth = 0
+    let_depth = 0
+    body_start = 0
+    n = len(src)
+    for m in _TOP_TOKEN_RE.finditer(src):
+        tok = m.group(0)
+        if tok == "{":
+            if brace_depth == 0 and let_depth == 0:
+                close = find_matching_brace(src, m.end())
+                if close < 0:
+                    break
+                # Function parameter attrset `{ ... }:` (or `{ ... } @ args:`): skip past it.
+                k = close + 1
+                while k < n and src[k].isspace():
+                    k += 1
+                if k < n and src[k] == "@":
+                    k += 1
+                    while k < n and (src[k].isspace() or src[k].isalnum() or src[k] in "_'-"):
+                        k += 1
+                if k >= n or src[k] != ":":
+                    # Reached the returned module attrset itself; stop before any trailing `// let`.
+                    break
+            brace_depth += 1
+        elif tok == "}":
+            brace_depth = max(0, brace_depth - 1)
+        elif brace_depth == 0:
+            if tok == "let":
+                let_depth += 1
+            elif tok == "in" and let_depth > 0:
+                let_depth -= 1
+                if let_depth == 0:
+                    body_start = m.end()
+    return body_start
 
 
 def extract_imports_in_file(
@@ -420,10 +452,7 @@ def extract_imports_in_file(
     except OSError:
         return []
     src = strip_comments_and_strings(raw)
-    # Only consider `imports = [ … ]` directly in the returned module attrset
-    # (brace depth 1, after any top-level `let … in`).
-    ins = [m.start() for m in _IN_RE.finditer(src) if _at_top_level(src[: m.start()])]
-    body_start = ins[-1] if ins else 0
+    body_start = _returned_module_start(src)
     m = next(
         (
             cand

@@ -313,6 +313,28 @@ def test_write_doc_uses_unique_temp_files_concurrently(ws: Path):
     assert out.read_text(encoding="utf-8").startswith("run ")
 
 
+def test_write_doc_respects_umask_and_preserves_existing_mode(ws: Path):
+    import sys
+
+    out = ws / "docs" / "NEW.md"
+    src_dir = str(Path(render.__file__).resolve().parents[1])
+    code = (
+        f"import os, sys; sys.path.insert(0, {src_dir!r}); os.umask(0o077); "
+        "from pathlib import Path; "
+        "from nix_surveyor.config import load; "
+        "from nix_surveyor.render import write_doc; "
+        f"cfg = load(Path({str(ws / 'nix-surveyor.toml')!r})); "
+        f"assert write_doc(cfg, Path({str(out)!r}), 'secret\\n')"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+    assert (out.stat().st_mode & 0o777) == 0o600
+
+    out.chmod(0o644)
+    cfg = load(ws / "nix-surveyor.toml")
+    assert render.write_doc(cfg, out, "updated\n")
+    assert (out.stat().st_mode & 0o777) == 0o644
+
+
 @pytest.mark.parametrize(
     ("hosts_dir", "users_dir"),
     [
